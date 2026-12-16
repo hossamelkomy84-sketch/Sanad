@@ -830,6 +830,31 @@ service cloud.firestore {
     && (!('pickupMerchants' in d) || (d.pickupMerchants is list && d.pickupMerchants.size() <= 15))
     && (!('paidInstallments' in d) || isValidPaidInstallments(d.paidInstallments));
   }
+  function isValidOrderCourierGps(d) {
+   return isNum(d.courierLat, -90, 90)
+    && isNum(d.courierLng, -180, 180)
+    && isInt(d.courierLocationUpdatedAtMs, 1000000000000, 9999999999999);
+  }
+  function isValidOrderChatMessage(d, orderId) {
+   return only(d, ['orderId', 'senderUid', 'senderName', 'senderRole', 'text', 'createdAt'])
+    && d.orderId == orderId
+    && isMe(d.senderUid)
+    && isStr(d.senderName, 1, 120)
+    && d.senderRole in ['customer', 'courier', 'supervisor']
+    && isStr(d.text, 1, 400);
+  }
+  function okOrdMsgRd(orderId) {
+   let o = get(/databases/$(database)/documents/orders/$(orderId)).data;
+   return isMe(o.customerId)
+    || (isActiveCourier() && 'assignedCourierId' in o && o.assignedCourierId == myEmId());
+  }
+  function okOrdMsgCr(orderId, role) {
+   let o = get(/databases/$(database)/documents/orders/$(orderId)).data;
+   return o.status == 'out_for_delivery' && (
+    (role == 'customer' && isMe(o.customerId))
+    || (role == 'courier' && isActiveCourier() && 'assignedCourierId' in o && o.assignedCourierId == myEmId())
+   );
+  }
   function isValidReferralCode(d) {
    return only(d, ['code', 'ownerUid', 'ownerName', 'companyName', 'createdAt'])
     && sT3(d.code, d.ownerName, d.companyName) && d.code.matches('^SND[A-Z0-9]{6}$');
@@ -1818,7 +1843,11 @@ service cloud.firestore {
      (eStI(['pending', 'confirmed', 'preparing', 'out_for_delivery'])
       && iStI(['out_for_delivery', 'delivered'])
       && oNow('deliveredAt') && oBool(inc(), 'codCollected') && oBool(inc(), 'courierSeen')
-      && chg(['status', 'deliveredAt', 'codCollected', 'courierSeen', 'updatedAt']))
+      && (!('courierLat' in inc()) || isValidOrderCourierGps(inc()))
+      && chg(['status', 'deliveredAt', 'codCollected', 'courierSeen', 'courierLat', 'courierLng', 'courierLocationUpdatedAtMs', 'updatedAt']))
+     || (eSt('out_for_delivery')
+      && isValidOrderCourierGps(inc())
+      && chg(['courierLat', 'courierLng', 'courierLocationUpdatedAtMs', 'updatedAt']))
      || (inc().courierSeen == true && chg(['courierSeen', 'updatedAt']))
     ))
     || cCanc(['pending'])
@@ -1839,11 +1868,26 @@ service cloud.firestore {
       && isTransferChannel(inc().transferChannel) && oS0(inc(), 'transferReference', 80)
       && isValidReceiptImg(inc().transferReceiptDataUrl) && inc().transferVerificationStatus == 'pending_review'
       && chg(['transferChannel', 'transferReference', 'transferSenderInfo', 'transferReceiptDataUrl', 'transferVerificationStatus', 'updatedAt']))
+     || (eStI(['pending', 'confirmed', 'preparing', 'out_for_delivery'])
+      && isNum(inc().customerLat, -90, 90) && isNum(inc().customerLng, -180, 180)
+      && chg(['customerLat', 'customerLng', 'updatedAt']))
      || (eSt('delivered') && 'assignedCourierId' in ex() && ex().assignedCourierId != ''
       && isInt(inc().courierRating, 1, 5) && oS0(inc(), 'courierRatingComment', 300) && inc().courierRatedAt == now()
       && chg(['courierRating', 'courierRatingComment', 'courierRatedAt', 'updatedAt']))
     ))
    );
+   match /messages/{messageId} {
+    allow read: if vid(orderId) && ver()
+     && (hA2('store_ops', 'users_hr') || hA2('sanad_delivery', 'mobile_accessories') || okOrdMsgRd(orderId));
+    allow create: if vid(orderId) && vid(messageId) && ver()
+     && isValidOrderChatMessage(inc(), orderId)
+     && cNow()
+     && exists(/databases/$(database)/documents/orders/$(orderId))
+     && (
+      ((hA2('store_ops', 'users_hr') || hA2('sanad_delivery', 'mobile_accessories')) && inc().senderRole == 'supervisor')
+      || okOrdMsgCr(orderId, inc().senderRole)
+     );
+   }
   }
   match /supportThreads/{threadId} {
    allow read: if ver() && (isMe(ex().customerId) || scSvc('users_hr') || isEsc(ex()));

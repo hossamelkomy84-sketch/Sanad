@@ -8,6 +8,7 @@ import {
 } from '@vis.gl/react-google-maps';
 import {
   AlertTriangle,
+  Bike,
   Car,
   Clock,
   Droplets,
@@ -35,7 +36,7 @@ export interface LiveVehicleEta {
 }
 
 interface LiveVehicleTrackerMapProps {
-  variant: 'water_tanker' | 'intercity_car';
+  variant: 'water_tanker' | 'intercity_car' | 'delivery_courier';
   driverLocation: LatLngPoint | null;
   destinationLocation?: LatLngPoint | null;
   destinationLabel?: string;
@@ -161,9 +162,16 @@ function VehicleRouteAndTrailOverlay({
     };
   }, [map, destinationLocation, driverLocation, proximityAlertMeters, strokeColor]);
 
+  const driverLat = driverLocation?.lat ?? null;
+  const driverLng = driverLocation?.lng ?? null;
+  const destLat = destinationLocation?.lat ?? null;
+  const destLng = destinationLocation?.lng ?? null;
+  const driverKey = driverLat !== null && driverLng !== null ? `${driverLat.toFixed(5)},${driverLng.toFixed(5)}` : '';
+  const destKey = destLat !== null && destLng !== null ? `${destLat.toFixed(5)},${destLng.toFixed(5)}` : '';
+
   // Live driving route from vehicle -> destination
   useEffect(() => {
-    if (!driverLocation || !destinationLocation) {
+    if (driverLat === null || driverLng === null || destLat === null || destLng === null) {
       routeLinesRef.current.forEach((p) => p.setMap(null));
       routeLinesRef.current = [];
       lastDriverRef.current = null;
@@ -171,21 +179,23 @@ function VehicleRouteAndTrailOverlay({
       cbRef.current(null);
       return;
     }
+    const curDriver: LatLngPoint = { lat: driverLat, lng: driverLng };
+    const curDest: LatLngPoint = { lat: destLat, lng: destLng };
 
     const prevDrv = lastDriverRef.current;
     const prevDst = lastDestRef.current;
     const sameDst =
       prevDst &&
-      Math.abs(prevDst.lat - destinationLocation.lat) < 0.0002 &&
-      Math.abs(prevDst.lng - destinationLocation.lng) < 0.0002;
-    const shiftedKm = prevDrv ? haversineDistanceKm(prevDrv, driverLocation) : Infinity;
+      Math.abs(prevDst.lat - curDest.lat) < 0.0002 &&
+      Math.abs(prevDst.lng - curDest.lng) < 0.0002;
+    const shiftedKm = prevDrv ? haversineDistanceKm(prevDrv, curDriver) : Infinity;
 
     if (sameDst && shiftedKm < 0.12 && routeLinesRef.current.length > 0) {
       return;
     }
 
-    lastDriverRef.current = driverLocation;
-    lastDestRef.current = destinationLocation;
+    lastDriverRef.current = curDriver;
+    lastDestRef.current = curDest;
 
     let cancelled = false;
 
@@ -302,7 +312,7 @@ function VehicleRouteAndTrailOverlay({
     return () => {
       cancelled = true;
     };
-  }, [routesLib, map, driverLocation, destinationLocation, strokeColor, avgSpeedKmh]);
+  }, [routesLib, map, driverKey, destKey, strokeColor, avgSpeedKmh]);
 
   useEffect(() => {
     return () => {
@@ -389,6 +399,7 @@ export function LiveVehicleTrackerMap({
   const validDriver = isValidCoord(driverLocation) ? driverLocation : null;
   const validDest = isValidCoord(destinationLocation) ? destinationLocation : null;
   const isWater = variant === 'water_tanker';
+  const isCourier = variant === 'delivery_courier';
   const accentHex = isWater ? '#0369A1' : '#C86D24';
 
   useEffect(() => {
@@ -421,7 +432,7 @@ export function LiveVehicleTrackerMap({
       ? Math.max(0.1, Math.round(haversineDistanceKm(validDriver, validDest) * 1.25 * 10) / 10)
       : null;
   const displayDistanceKm = eta?.distanceKm ?? fallbackDistanceKm;
-  const avgSpeedKmh = isWater ? 26 : 65;
+  const avgSpeedKmh = isWater ? 26 : isCourier ? 30 : 65;
   const displayDurationMin =
     eta?.durationMin ??
     (fallbackDistanceKm !== null ? Math.max(1, Math.round((fallbackDistanceKm / avgSpeedKmh) * 60)) : null);
@@ -514,11 +525,19 @@ export function LiveVehicleTrackerMap({
                   className={`px-2.5 py-1 rounded-full text-white border-2 text-[10px] font-extrabold shadow-xl flex items-center gap-1.5 whitespace-nowrap mb-1 ${
                     isWater
                       ? 'bg-[#0C4A6E] border-cyan-300'
-                      : 'bg-[#13202C] border-emerald-400'
+                      : isCourier
+                        ? 'bg-[#9A4E12] border-amber-300'
+                        : 'bg-[#13202C] border-emerald-400'
                   }`}
                 >
                   <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                  <span>{isWater ? 'عربية المياه الآن' : driverName}</span>
+                  <span>
+                    {isWater
+                      ? 'عربية المياه الآن'
+                      : isCourier
+                        ? driverName || 'مندوب الدليفري الآن'
+                        : driverName}
+                  </span>
                   {displayDurationMin !== null && (
                     <span className="px-1.5 py-0.5 rounded-full bg-white/15 font-mono-nums text-[9px]">
                       ~{displayDurationMin} د
@@ -528,17 +547,29 @@ export function LiveVehicleTrackerMap({
                 <div className="relative flex items-center justify-center">
                   <span
                     className={`absolute w-11 h-11 rounded-full animate-ping ${
-                      isWater ? 'bg-sky-400/45' : 'bg-emerald-400/45'
+                      isWater
+                        ? 'bg-sky-400/45'
+                        : isCourier
+                          ? 'bg-orange-400/50'
+                          : 'bg-emerald-400/45'
                     }`}
                   />
                   <div
                     className={`relative w-9 h-9 rounded-full border-[3px] shadow-xl flex items-center justify-center ${
                       isWater
                         ? 'bg-[#0369A1] border-white text-cyan-200'
-                        : 'bg-[#13202C] border-emerald-400 text-amber-300'
+                        : isCourier
+                          ? 'bg-[#C86D24] border-white text-white'
+                          : 'bg-[#13202C] border-emerald-400 text-amber-300'
                     }`}
                   >
-                    {isWater ? <Truck className="w-4 h-4" /> : <Car className="w-4 h-4" />}
+                    {isWater ? (
+                      <Truck className="w-4 h-4" />
+                    ) : isCourier ? (
+                      <Bike className="w-4 h-4" />
+                    ) : (
+                      <Car className="w-4 h-4" />
+                    )}
                   </div>
                 </div>
               </div>
@@ -552,10 +583,20 @@ export function LiveVehicleTrackerMap({
             <div className="flex items-center gap-2 min-w-0">
               <div
                 className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
-                  isWater ? 'bg-sky-500/25 text-cyan-300' : 'bg-emerald-500/25 text-emerald-300'
+                  isWater
+                    ? 'bg-sky-500/25 text-cyan-300'
+                    : isCourier
+                      ? 'bg-[#C86D24]/30 text-amber-300'
+                      : 'bg-emerald-500/25 text-emerald-300'
                 }`}
               >
-                {isWater ? <Droplets className="w-4 h-4" /> : <ShieldCheck className="w-4 h-4" />}
+                {isWater ? (
+                  <Droplets className="w-4 h-4" />
+                ) : isCourier ? (
+                  <Bike className="w-4 h-4" />
+                ) : (
+                  <ShieldCheck className="w-4 h-4" />
+                )}
               </div>
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-extrabold">
@@ -591,7 +632,9 @@ export function LiveVehicleTrackerMap({
             ) : (
               <div className="text-[11px] font-bold text-amber-300 flex items-center gap-1.5 shrink-0">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>بانتظار إشارة GPS من السائق...</span>
+                <span>
+                  {isCourier ? 'بانتظار إشارة GPS من الدليفري...' : 'بانتظار إشارة GPS من السائق...'}
+                </span>
               </div>
             )}
           </div>
@@ -610,7 +653,9 @@ export function LiveVehicleTrackerMap({
               }`}
             >
               <LocateFixed className="w-3.5 h-3.5" />
-              <span>{followDriver ? 'المتابعة مفعّلة' : 'متابعة العربية'}</span>
+              <span>
+                {followDriver ? 'المتابعة مفعّلة' : isCourier ? 'متابعة الدليفري' : 'متابعة العربية'}
+              </span>
             </button>
           )}
           {(validDriver || validDest) && (

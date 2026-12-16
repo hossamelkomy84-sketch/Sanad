@@ -12,6 +12,7 @@ import {
 import {
   AlertCircle,
   BellRing,
+  Bike,
   CheckCircle2,
   ClipboardCheck,
   Clock,
@@ -20,7 +21,9 @@ import {
   Eye,
   FileText,
   Image as ImageIcon,
+  LocateFixed,
   MapPin,
+  MessageSquare,
   Package,
   PackageCheck,
   Phone,
@@ -29,6 +32,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   Smartphone,
+  Store,
   Truck,
   Upload,
   X,
@@ -60,6 +64,8 @@ import {
 } from '../utils/paymob';
 import { sendSanadNotification } from '../utils/sanadNotifications';
 import { TrackExtraServicesSection } from './TrackExtraServicesSection';
+import { LiveVehicleTrackerMap } from './LiveVehicleTrackerMap';
+import { OrderCourierChatPanel } from './OrderCourierChatPanel';
 
 interface OrderTrackingViewProps {
   userUid: string | null;
@@ -84,43 +90,44 @@ interface TrackingMilestone {
 const TRACKING_MILESTONES: TrackingMilestone[] = [
   {
     status: 'pending',
-    label: 'قيد المراجعة',
-    description: 'تم تسجيل طلبك وجاري مراجعته من فريق متجر سند.',
-    icon: ClipboardCheck,
+    label: 'تم استلام الأوردر للمطعم أو المحل',
+    description: 'وصل طلبك للمطعم أو المحل بنجاح وجارٍ البدء في تحضيره.',
+    icon: Store,
   },
   {
     status: 'confirmed',
-    label: 'تم الاستلام',
-    description: 'تم استلام الطلب وتأكيده وإدراجه في جدول التجهيز.',
-    icon: CheckCircle2,
-  },
-  {
-    status: 'preparing',
-    label: 'جاري التجهيز',
-    description: 'يتم الآن اختيار وتغليف منتجات طلبك بعناية فائقة.',
+    label: 'تم تجهيز الأوردر والانتهاء',
+    description: 'تم الانتهاء من تجهيز وتغليف طلبك بالكامل وجاهز للاستلام.',
     icon: Package,
   },
   {
+    status: 'preparing',
+    label: 'جاري إرسال الدليفري',
+    description: 'جاري إرسال مندوب الدليفري للمطعم أو المحل لاستلام طلبك.',
+    icon: Bike,
+  },
+  {
     status: 'out_for_delivery',
-    label: 'جاري التوصيل',
-    description: 'طلبك مع المندوب الآن وفي طريقه إلى عنوانك المحدد.',
+    label: 'تم استلام الدليفري للأوردر',
+    description:
+      'استلم الدليفري طلبك الآن — يمكنك تتبع مكانه مباشرة على الخريطة ومراسلته أو الاتصال به تليفونياً.',
     icon: Truck,
   },
   {
     status: 'delivered',
-    label: 'تم التوصيل',
-    description: 'تم توصيل الطلب بنجاح — نشكرك على ثقتك في متجر سند.',
+    label: 'تم توصيل الأوردر',
+    description: 'تم توصيل الطلب بنجاح — نتمنى لك تجربة رائعة مع سند.',
     icon: PackageCheck,
   },
 ];
 
 const ALL_STATUS_FILTERS: Array<{ id: OrderStatus | 'all'; label: string }> = [
   { id: 'all', label: 'جميع الطلبات' },
-  { id: 'pending', label: 'قيد المراجعة' },
-  { id: 'confirmed', label: 'تم الاستلام' },
-  { id: 'preparing', label: 'جاري التجهيز' },
-  { id: 'out_for_delivery', label: 'جاري التوصيل' },
-  { id: 'delivered', label: 'تم التوصيل' },
+  { id: 'pending', label: 'تم استلام الأوردر للمطعم أو المحل' },
+  { id: 'confirmed', label: 'تم تجهيز الأوردر والانتهاء' },
+  { id: 'preparing', label: 'جاري إرسال الدليفري' },
+  { id: 'out_for_delivery', label: 'تم استلام الدليفري للأوردر' },
+  { id: 'delivered', label: 'تم توصيل الأوردر' },
   { id: 'cancelled', label: 'ملغي' },
 ];
 
@@ -186,6 +193,42 @@ export function OrderTrackingView({
   );
   const [alertsBusy, setAlertsBusy] = useState(false);
   const [alertsFeedback, setAlertsFeedback] = useState<string | null>(null);
+  const [openChatOrderId, setOpenChatOrderId] = useState<string | null>(null);
+  const [sharingCustomerLocOrderId, setSharingCustomerLocOrderId] = useState<string | null>(null);
+
+  function handleShareCustomerLocation(order: Order) {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setErrorMsg('المتصفح لا يدعم تحديد الموقع الجغرافي (GPS).');
+      return;
+    }
+    setSharingCustomerLocOrderId(order.id);
+    setErrorMsg(null);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        try {
+          await updateDoc(doc(db, 'orders', order.id), {
+            customerLat: Number(pos.coords.latitude.toFixed(6)),
+            customerLng: Number(pos.coords.longitude.toFixed(6)),
+            updatedAt: serverTimestamp(),
+          });
+          setFeedbackMsg(
+            `تم تحديد موقعك على خريطة التتبع للطلب ${order.orderNumber} ليظهر المسار والوقت المتبقي بدقة ✓`
+          );
+          window.setTimeout(() => setFeedbackMsg(null), 4000);
+        } catch (err) {
+          setErrorMsg('تعذر حفظ موقعك على الخريطة حالياً. حاول مرة أخرى.');
+          handleFirestoreError(err, OperationType.UPDATE, `orders/${order.id}`);
+        } finally {
+          setSharingCustomerLocOrderId(null);
+        }
+      },
+      () => {
+        setErrorMsg('يرجى السماح بصلاحية الموقع الجغرافي (GPS) لتحديد مكانك على الخريطة.');
+        setSharingCustomerLocOrderId(null);
+      },
+      { enableHighAccuracy: true, timeout: 12000 }
+    );
+  }
 
   useEffect(() => {
     if (!userUid) {
@@ -1198,6 +1241,133 @@ export function OrderTrackingView({
                           );
                         })}
                       </div>
+
+                      {/* Stage 4: Live Courier Tracking Map, Direct Phone Call & In-App Chat */}
+                      {order.status === 'out_for_delivery' && (
+                        <div className="rounded-2xl border-2 border-[#C86D24]/35 bg-gradient-to-b from-orange-50/70 to-white p-4 space-y-3.5">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div className="w-10 h-10 rounded-xl bg-[#C86D24] text-white flex items-center justify-center shrink-0 shadow-xs">
+                                <Bike className="w-5 h-5" />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-xs sm:text-sm font-extrabold text-[#13202C]">
+                                    تم استلام الدليفري للأوردر — تتبع مباشر الآن
+                                  </span>
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse" />
+                                    مباشر
+                                  </span>
+                                </div>
+                                <div className="text-xs text-slate-600 mt-0.5 truncate">
+                                  المندوب:{' '}
+                                  <strong className="text-[#13202C]">
+                                    {order.assignedCourierName || 'مندوب دليفري سند'}
+                                  </strong>
+                                  {order.assignedCourierPhone && (
+                                    <span className="mr-2 font-mono-nums text-slate-500" dir="ltr">
+                                      ({order.assignedCourierPhone})
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Direct Contact & Location Controls */}
+                            <div className="flex flex-wrap items-center gap-2">
+                              {order.assignedCourierPhone && (
+                                <a
+                                  href={`tel:${order.assignedCourierPhone}`}
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-colors"
+                                >
+                                  <Phone className="w-3.5 h-3.5" />
+                                  <span>اتصال بالدليفري</span>
+                                </a>
+                              )}
+
+                              {userUid && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setOpenChatOrderId((prev) =>
+                                      prev === order.id ? null : order.id
+                                    )
+                                  }
+                                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                                    openChatOrderId === order.id
+                                      ? 'bg-[#13202C] text-white border-[#13202C]'
+                                      : 'bg-white hover:bg-amber-50 text-[#13202C] border-[#C86D24]/40'
+                                  }`}
+                                >
+                                  <MessageSquare className="w-3.5 h-3.5 text-[#C86D24]" />
+                                  <span>
+                                    {openChatOrderId === order.id
+                                      ? 'إخفاء المحادثة'
+                                      : 'إرسال رسالة للدليفري'}
+                                  </span>
+                                </button>
+                              )}
+
+                              {!isSupervisor && (
+                                <button
+                                  type="button"
+                                  disabled={sharingCustomerLocOrderId === order.id}
+                                  onClick={() => handleShareCustomerLocation(order)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-200 text-xs font-bold transition-colors cursor-pointer disabled:opacity-60"
+                                >
+                                  <LocateFixed className="w-3.5 h-3.5 text-sky-700" />
+                                  <span>
+                                    {sharingCustomerLocOrderId === order.id
+                                      ? 'جاري تحديد موقعك...'
+                                      : typeof order.customerLat === 'number'
+                                        ? 'تحديث موقعي على الخريطة'
+                                        : 'تحديد موقعي على الخريطة'}
+                                  </span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Live Google Map showing Courier GPS + Customer Destination */}
+                          <LiveVehicleTrackerMap
+                            variant="delivery_courier"
+                            driverLocation={
+                              typeof order.courierLat === 'number' &&
+                              typeof order.courierLng === 'number'
+                                ? { lat: order.courierLat, lng: order.courierLng }
+                                : null
+                            }
+                            destinationLocation={
+                              typeof order.customerLat === 'number' &&
+                              typeof order.customerLng === 'number'
+                                ? { lat: order.customerLat, lng: order.customerLng }
+                                : null
+                            }
+                            destinationLabel="موقع التسليم"
+                            driverName={order.assignedCourierName || 'مندوب الدليفري'}
+                            vehicleLabel={order.assignedCourierPhone || 'دليفري سند'}
+                            statusLabel="تم استلام الدليفري للأوردر · في الطريق إليك"
+                            updatedAtMs={order.courierLocationUpdatedAtMs ?? null}
+                            heightClassName="h-[290px] sm:h-[340px]"
+                            proximityAlertMeters={300}
+                          />
+
+                          {/* Real-Time Customer <-> Courier Chat Box */}
+                          {openChatOrderId === order.id && userUid && (
+                            <OrderCourierChatPanel
+                              orderId={order.id}
+                              orderNumber={order.orderNumber}
+                              currentUid={userUid}
+                              currentName={isSupervisor ? 'مشرف التوصيل' : order.customerName}
+                              currentRole={isSupervisor ? 'supervisor' : 'customer'}
+                              peerLabel={order.assignedCourierName || 'مندوب الدليفري'}
+                              peerPhone={order.assignedCourierPhone}
+                              onClose={() => setOpenChatOrderId(null)}
+                            />
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
 

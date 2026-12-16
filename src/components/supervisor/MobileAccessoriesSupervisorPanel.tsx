@@ -284,11 +284,13 @@ export const MobileAccessoriesSupervisorPanel: React.FC<
 
     setBusyOrderId(order.id);
     try {
+      const nextStatus =
+        order.status === 'out_for_delivery' ? 'out_for_delivery' : 'preparing';
       await updateDoc(doc(db, 'orders', order.id), {
         assignedCourierId: courier.id,
         assignedCourierName: courier.name,
         assignedCourierPhone: courier.phone,
-        status: 'out_for_delivery',
+        status: nextStatus,
         courierNotifiedAt: serverTimestamp(),
         courierSeen: false,
         updatedAt: serverTimestamp(),
@@ -297,12 +299,12 @@ export const MobileAccessoriesSupervisorPanel: React.FC<
         recipientUid: order.customerId,
         senderUid: userUid,
         category: 'mobile_accessories',
-        title: `طلبك #${order.orderNumber} في الطريق إليك`,
-        body: `تم تسليم طلب إكسسوارات المحمول للمندوب ${courier.name} (${courier.phone}) وجاري التوصيل الآن.`,
+        title: `جاري إرسال الدليفري لطلبك #${order.orderNumber}`,
+        body: `تم تعيين المندوب ${courier.name} (${courier.phone}) لاستلام طلبك وتوصيله إليك.`,
         targetPage: 'track',
         refId: order.id,
       });
-      showToast('success', `تم تعيين المندوب ${courier.name} وإرسال الطلب #${order.orderNumber} للتوصيل`);
+      showToast('success', `تم تعيين المندوب ${courier.name} وتحديث الطلب #${order.orderNumber} إلى «جاري إرسال الدليفري»`);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `orders/${order.id}`);
       showToast('error', 'تعذر إسناد الطلب للمندوب — تأكد من الصلاحيات وحاول مجدداً');

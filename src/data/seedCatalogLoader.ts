@@ -105,6 +105,7 @@ export async function loadInitialSeedProducts(): Promise<SeedProductEntry[]> {
       import('./restaurantMenus/mcdonaldsMenu'),
       import('./restaurantMenus/ezzatSandwichesMenu'),
       import('./restaurantMenus/arousElShamMenu'),
+      import('./restaurantMenus/aishWeMelhMenu'),
     ])
       .then(
         ([
@@ -192,6 +193,7 @@ export async function loadInitialSeedProducts(): Promise<SeedProductEntry[]> {
           mcdonaldsMod,
           ezzatSandwichesMod,
           arousElShamMod,
+          aishWeMelhMod,
         ]) => {
           cachedFullSeedProducts = [
             ...BASE_SEED_PRODUCTS,
@@ -279,6 +281,7 @@ export async function loadInitialSeedProducts(): Promise<SeedProductEntry[]> {
             ...mcdonaldsMod.MCDONALDS_MENU_PRODUCTS,
             ...ezzatSandwichesMod.EZZAT_SANDWICHES_MENU_PRODUCTS,
             ...arousElShamMod.AROUS_EL_SHAM_MENU_PRODUCTS,
+            ...aishWeMelhMod.AISH_WE_MELH_MENU_PRODUCTS,
           ];
           return cachedFullSeedProducts;
         }

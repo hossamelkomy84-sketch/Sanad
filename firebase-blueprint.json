@@ -1050,6 +1050,26 @@
           "type": "string",
           "maxLength": 25
         },
+        "courierLat": {
+          "type": "number",
+          "description": "Live courier GPS latitude shared while order status is out_for_delivery."
+        },
+        "courierLng": {
+          "type": "number",
+          "description": "Live courier GPS longitude shared while order status is out_for_delivery."
+        },
+        "courierLocationUpdatedAtMs": {
+          "type": "integer",
+          "description": "Unix epoch ms timestamp of the latest live courier GPS update."
+        },
+        "customerLat": {
+          "type": "number",
+          "description": "Optional customer delivery GPS latitude for live route & ETA calculation."
+        },
+        "customerLng": {
+          "type": "number",
+          "description": "Optional customer delivery GPS longitude for live route & ETA calculation."
+        },
         "paidInstallments": {
           "type": "array",
           "description": "Paid installment numbers ([1] for salary, subset of [1,2,3] for installment3) restoring revolving employee credit limit."
@@ -1126,6 +1146,51 @@
         "notes",
         "createdAt",
         "updatedAt"
+      ]
+    },
+    "OrderCourierMessage": {
+      "title": "OrderCourierMessage",
+      "description": "Real-time delivery chat message between customer and assigned delivery courier during out_for_delivery stage.",
+      "type": "object",
+      "properties": {
+        "orderId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "senderUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "senderRole": {
+          "type": "string",
+          "enum": [
+            "customer",
+            "courier",
+            "supervisor"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "orderId",
+        "senderUid",
+        "senderName",
+        "senderRole",
+        "text",
+        "createdAt"
       ]
     },
     "SupportThread": {
@@ -10028,7 +10093,13 @@
       "schema": {
         "$ref": "#/entities/Order"
       },
-      "description": "Customer orders readable by the ordering customer and store supervisors/owner."
+      "description": "Customer orders readable by the ordering customer, assigned courier, and store supervisors/owner."
+    },
+    "/orders/{orderId}/messages/{messageId}": {
+      "schema": {
+        "$ref": "#/entities/OrderCourierMessage"
+      },
+      "description": "Real-time customer-to-courier messages gated strictly to the order customer, assigned courier, and delivery/store supervisors."
     },
     "/supportThreads/{threadId}": {
       "schema": {

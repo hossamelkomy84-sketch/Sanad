@@ -23,10 +23,12 @@ import {
   LocateFixed,
   MapPin,
   MessageCircle,
+  MessageSquare,
   Navigation,
   Package,
   Phone,
   Printer,
+  Radio,
   Send,
   ShieldAlert,
   Star,
@@ -68,6 +70,8 @@ import {
   buildWhatsAppUrl,
 } from '../utils/whatsappMessages';
 import { ProviderCollectionBadge } from './ProviderCollectionBadge';
+import { OrderCourierChatPanel } from './OrderCourierChatPanel';
+import { haversineDistanceKm } from '../utils/matrouhGeo';
 
 interface CourierPortalViewProps {
   userUid: string | null;
@@ -711,6 +715,80 @@ export function CourierPortalView({
     }
   }
 
+  const [openChatOrderId, setOpenChatOrderId] = useState<string | null>(null);
+  const [liveGpsActive, setLiveGpsActive] = useState(false);
+  const lastBroadcastRef = useRef<{ lat: number; lng: number; timeMs: number } | null>(null);
+
+  const activeOutForDeliveryIds = useMemo(
+    () =>
+      myCourier?.active
+        ? orders
+            .filter(
+              (o) =>
+                o.status === 'out_for_delivery' && o.assignedCourierId === myCourier.id
+            )
+            .map((o) => o.id)
+        : [],
+    [orders, myCourier?.active, myCourier?.id]
+  );
+  const activeOutForDeliveryKey = activeOutForDeliveryIds.join(',');
+
+  // Automatic throttled live GPS broadcasting while courier has active out_for_delivery orders
+  useEffect(() => {
+    if (!userUid || !myCourier?.active || !activeOutForDeliveryKey) {
+      setLiveGpsActive(false);
+      lastBroadcastRef.current = null;
+      return;
+    }
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setLiveGpsActive(false);
+      return;
+    }
+    const orderIds = activeOutForDeliveryKey.split(',').filter(Boolean);
+    if (orderIds.length === 0) return;
+
+    let cancelled = false;
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        if (cancelled) return;
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+
+        const now = Date.now();
+        const prev = lastBroadcastRef.current;
+        const movedKm = prev ? haversineDistanceKm({ lat: prev.lat, lng: prev.lng }, { lat, lng }) : Infinity;
+        const elapsedMs = prev ? now - prev.timeMs : Infinity;
+
+        // Throttle writes to save Firestore quota: update on first fix, >=10s with >=20m move, or >=25s keepalive
+        if (prev && !(elapsedMs >= 25000 || (elapsedMs >= 10000 && movedKm >= 0.02))) {
+          return;
+        }
+        lastBroadcastRef.current = { lat, lng, timeMs: now };
+        setLiveGpsActive(true);
+
+        orderIds.forEach((oid) => {
+          void updateDoc(doc(db, 'orders', oid), {
+            courierLat: lat,
+            courierLng: lng,
+            courierLocationUpdatedAtMs: now,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        });
+      },
+      () => {
+        if (!cancelled) setLiveGpsActive(false);
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+    );
+
+    return () => {
+      cancelled = true;
+      navigator.geolocation.clearWatch(watchId);
+      setLiveGpsActive(false);
+    };
+  }, [userUid, myCourier?.active, activeOutForDeliveryKey]);
+
   async function handleStartDelivery(order: Order) {
     if (!userUid || busyOrderRef.current) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -721,14 +799,47 @@ export function CourierPortalView({
     setBusyOrderId(order.id);
     setErrorMsg(null);
     try {
-      await updateDoc(doc(db, 'orders', order.id), {
+      const quickFix = await new Promise<{ lat: number; lng: number } | null>((resolve) => {
+        if (typeof navigator === 'undefined' || !navigator.geolocation) {
+          resolve(null);
+          return;
+        }
+        const timer = window.setTimeout(() => resolve(null), 3500);
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            window.clearTimeout(timer);
+            resolve({
+              lat: Number(pos.coords.latitude.toFixed(6)),
+              lng: Number(pos.coords.longitude.toFixed(6)),
+            });
+          },
+          () => {
+            window.clearTimeout(timer);
+            resolve(null);
+          },
+          { enableHighAccuracy: true, timeout: 3200, maximumAge: 10000 }
+        );
+      });
+
+      const payload: Record<string, unknown> = {
         status: 'out_for_delivery',
         courierSeen: true,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (quickFix) {
+        const now = Date.now();
+        payload.courierLat = quickFix.lat;
+        payload.courierLng = quickFix.lng;
+        payload.courierLocationUpdatedAtMs = now;
+        lastBroadcastRef.current = { lat: quickFix.lat, lng: quickFix.lng, timeMs: now };
+      }
+
+      await updateDoc(doc(db, 'orders', order.id), payload);
       void syncMerchantOrdersStatus(order.id, order.items, 'out_for_delivery');
-      setFeedback(`تم تحديث الطلب ${order.orderNumber} إلى «جاري التوصيل».`);
-      window.setTimeout(() => setFeedback(null), 3500);
+      setFeedback(
+        `تم تحديث الطلب ${order.orderNumber} إلى «تم استلام الدليفري للأوردر» وبدأ التتبع المباشر للعميل ✓`
+      );
+      window.setTimeout(() => setFeedback(null), 4000);
     } catch (err) {
       console.error('Failed to start delivery:', err);
       setErrorMsg(formatCourierActionError(err, 'تعذر بدء التوصيل حالياً. يرجى المحاولة مرة أخرى.'));
@@ -808,14 +919,27 @@ export function CourierPortalView({
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
         try {
+          const lat = Number(pos.coords.latitude.toFixed(6));
+          const lng = Number(pos.coords.longitude.toFixed(6));
+          const now = Date.now();
           await updateDoc(doc(db, 'couriers', myCourier.id), {
-            lastLat: Number(pos.coords.latitude.toFixed(6)),
-            lastLng: Number(pos.coords.longitude.toFixed(6)),
+            lastLat: lat,
+            lastLng: lng,
             lastLocationAt: serverTimestamp(),
             isOnline: true,
             updatedAt: serverTimestamp(),
           });
-          setFeedback('تم إرسال موقعك المباشر (GPS) لمشرف قسم الدليفري بنجاح ✓');
+          // Also push immediate GPS ping onto any active out_for_delivery orders so customers see live movement right away
+          activeOutForDeliveryIds.forEach((oid) => {
+            void updateDoc(doc(db, 'orders', oid), {
+              courierLat: lat,
+              courierLng: lng,
+              courierLocationUpdatedAtMs: now,
+              updatedAt: serverTimestamp(),
+            }).catch(() => {});
+          });
+          lastBroadcastRef.current = { lat, lng, timeMs: now };
+          setFeedback('تم إرسال موقعك المباشر (GPS) للمشرف والعملاء بنجاح ✓');
           window.setTimeout(() => setFeedback(null), 4000);
         } catch (err) {
           setErrorMsg('تعذر حفظ موقعك المباشر.');
@@ -1845,7 +1969,56 @@ export function CourierPortalView({
                             <MessageCircle className="w-3.5 h-3.5" />
                             <span>واتساب: وصلت الآن</span>
                           </a>
+
+                          {userUid && order.status === 'out_for_delivery' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setOpenChatOrderId((prev) => (prev === order.id ? null : order.id))
+                              }
+                              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                                openChatOrderId === order.id
+                                  ? 'bg-[#C86D24] text-white border-[#C86D24]'
+                                  : 'bg-amber-50 hover:bg-amber-100 text-[#9A4E12] border-amber-300'
+                              }`}
+                            >
+                              <MessageSquare className="w-3.5 h-3.5" />
+                              <span>
+                                {openChatOrderId === order.id
+                                  ? 'إغلاق محادثة العميل'
+                                  : 'رسائل العميل (مباشر)'}
+                              </span>
+                            </button>
+                          )}
                         </div>
+
+                        {order.status === 'out_for_delivery' && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-[11px] font-bold text-emerald-900">
+                            <span className="inline-flex items-center gap-1.5">
+                              <Radio
+                                className={`w-3.5 h-3.5 ${
+                                  liveGpsActive ? 'text-emerald-600 animate-pulse' : 'text-amber-600'
+                                }`}
+                              />
+                              <span>
+                                {liveGpsActive
+                                  ? 'موقعك المباشر (GPS) يظهر الآن للعميل على الخريطة تلقائياً'
+                                  : 'اضغط «تحديث الموقع الآن» ليظهر مكانك مباشرة على خريطة العميل'}
+                              </span>
+                            </span>
+                            {myCourier?.active && (
+                              <button
+                                type="button"
+                                disabled={updatingTracking}
+                                onClick={() => void handleShareLiveGps()}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                <LocateFixed className="w-3 h-3" />
+                                <span>تحديث الموقع الآن</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       {/* Pickup Merchants & Order Items Summary */}
@@ -1928,6 +2101,20 @@ export function CourierPortalView({
                       </div>
                     )}
 
+                    {/* Inline Real-Time Chat with Customer */}
+                    {openChatOrderId === order.id && userUid && order.status === 'out_for_delivery' && (
+                      <OrderCourierChatPanel
+                        orderId={order.id}
+                        orderNumber={order.orderNumber}
+                        currentUid={userUid}
+                        currentName={activeCourier.name}
+                        currentRole={isSupervisor && !myCourier?.active ? 'supervisor' : 'courier'}
+                        peerLabel={order.customerName}
+                        peerPhone={order.phone}
+                        onClose={() => setOpenChatOrderId(null)}
+                      />
+                    )}
+
                     {/* Courier Status Action Buttons */}
                     {(isUnreadDispatch || canStart || canDeliver) && (
                       <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
@@ -1950,7 +2137,7 @@ export function CourierPortalView({
                             className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#C86D24] hover:bg-[#AE5D1D] text-white text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
                           >
                             <Truck className="w-4 h-4" />
-                            <span>بدء التوصيل (جاري التوصيل)</span>
+                            <span>تم استلام الأوردر من المحل (بدء التتبع والتوصيل)</span>
                           </button>
                         )}
                         {canDeliver &&

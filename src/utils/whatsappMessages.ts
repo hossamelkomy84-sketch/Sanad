@@ -72,28 +72,28 @@ export function buildOrderStatusWhatsAppMessage(order: Order): string {
   let nextActionLine = '';
   switch (order.status) {
     case 'pending':
-      statusHeadline = 'تم استلام طلبك بنجاح وهو الآن قيد المراجعة.';
-      nextActionLine = 'سنقوم بتأكيد الطلب والبدء في التجهيز خلال وقت قصير.';
+      statusHeadline = 'تم استلام الأوردر للمطعم أو المحل بنجاح.';
+      nextActionLine = 'جارٍ تجهيز طلبك الآن، وسنبلغك فور الانتهاء من التجهيز.';
       break;
     case 'confirmed':
-      statusHeadline = 'تم تأكيد طلبك وجارٍ تحويله للتجهيز.';
-      nextActionLine = 'شكراً لثقتك في متجر سند، وسنبلغك فور خروج المندوب.';
+      statusHeadline = 'تم تجهيز الأوردر والانتهاء منه بالكامل.';
+      nextActionLine = 'جارٍ إرسال مندوب الدليفري لاستلام الطلب وتوصيله إليك.';
       break;
     case 'preparing':
-      statusHeadline = 'طلبك الآن في مرحلة التجهيز والتغليف بعناية.';
-      nextActionLine = 'سيتم تسليمه لمندوب التوصيل فور الانتهاء من التجهيز.';
+      statusHeadline = 'جاري إرسال الدليفري الآن لاستلام الأوردر من المطعم أو المحل.';
+      nextActionLine = 'بمجرد استلام الدليفري للأوردر ستتمكن من تتبع موقعه المباشر على الخريطة والتواصل معه.';
       break;
     case 'out_for_delivery':
       statusHeadline = order.assignedCourierName
-        ? `المندوب *${order.assignedCourierName}* في طريقه إليك الآن لتسليم الطلب!`
-        : 'مندوب سند في طريقه إليك الآن لتسليم الطلب!';
-      nextActionLine = `يرجى التأكد من إتاحة الهاتف عند العنوان المسجل (${order.detailedAddress}).${
-        order.assignedCourierPhone ? `\n📞 هاتف المندوب: ${order.assignedCourierPhone}` : ''
+        ? `تم استلام الدليفري *${order.assignedCourierName}* للأوردر وهو في طريقه إليك الآن!`
+        : 'تم استلام الدليفري للأوردر وهو في طريقه إليك الآن!';
+      nextActionLine = `يمكنك تتبع موقع الدليفري مباشرة على الخريطة ومراسلته أو الاتصال به من صفحة تتبع الطلب (${order.detailedAddress}).${
+        order.assignedCourierPhone ? `\n📞 هاتف الدليفري: ${order.assignedCourierPhone}` : ''
       }`;
       break;
     case 'delivered':
-      statusHeadline = 'تم تسليم طلبك بنجاح. نتمنى لك تجربة رائعة!';
-      nextActionLine = 'يسعدنا تقييمك للمنتجات على منصة سند، ونحن دائماً في خدمتك.';
+      statusHeadline = 'تم توصيل الأوردر بنجاح. نتمنى لك تجربة رائعة!';
+      nextActionLine = 'يسعدنا تقييمك للطلب والمندوب على منصة سند، ونحن دائماً في خدمتك.';
       break;
     case 'cancelled':
       statusHeadline = 'نحيطك علماً بأنه تم إلغاء الطلب.';

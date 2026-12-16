@@ -627,24 +627,24 @@ export async function requestRestockNotificationPermission(): Promise<{
 
 const ORDER_STATUS_PUSH_MESSAGES: Record<OrderStatus, (orderNum: string) => { title: string; body: string }> = {
   pending: (orderNum) => ({
-    title: `سند · طلبك ${orderNum} قيد المراجعة`,
-    body: 'تم تسجيل طلبك وجاري مراجعته من قِبل فريق متجر سند.',
+    title: `سند · تم استلام الأوردر للمطعم أو المحل (${orderNum})`,
+    body: 'وصل طلبك للمطعم أو المحل وجارٍ البدء في تجهيزه فوراً.',
   }),
   confirmed: (orderNum) => ({
-    title: `سند · تم استلام طلبك ${orderNum}`,
-    body: 'تم تأكيد واستلام طلبك بنجاح وسيبدأ تجهيزه قريباً.',
+    title: `سند · تم تجهيز الأوردر والانتهاء (${orderNum})`,
+    body: 'تم الانتهاء من تجهيز وتغليف طلبك بالكامل وجاهز لتسليمه للدليفري.',
   }),
   preparing: (orderNum) => ({
-    title: `سند · جاري تجهيز طلبك ${orderNum}`,
-    body: 'يعمل فريقنا الآن على تجهيز وتغليف منتجات طلبك بعناية.',
+    title: `سند · جاري إرسال الدليفري (${orderNum})`,
+    body: 'تم تعيين مندوب الدليفري وهو في طريقه الآن للمطعم أو المحل لاستلام الأوردر.',
   }),
   out_for_delivery: (orderNum) => ({
-    title: `سند · المندوب في الطريق — طلب ${orderNum}`,
-    body: 'طلبك الآن مع مندوب التوصيل وفي طريقه إلى عنوانك. اضغط لتتبع الطلب.',
+    title: `سند · تم استلام الدليفري للأوردر (${orderNum})`,
+    body: 'المندوب استلم طلبك وفي طريقه إليك الآن — افتح التتبع لرؤية مكانه المباشر على الخريطة والتواصل معه.',
   }),
   delivered: (orderNum) => ({
-    title: `سند · تم توصيل طلبك ${orderNum} بنجاح`,
-    body: 'تم تسليم طلبك بنجاح. شكراً لتسوقك عبر متجر شركة سند!',
+    title: `سند · تم توصيل الأوردر (${orderNum})`,
+    body: 'تم توصيل طلبك بنجاح. نتمنى لك تجربة رائعة مع سند!',
   }),
   cancelled: (orderNum) => ({
     title: `سند · تحديث حول الطلب ${orderNum}`,

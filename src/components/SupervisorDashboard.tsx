@@ -1713,15 +1713,23 @@ export function SupervisorDashboard({
       const chosen = couriers.find((c) => c.id === courierId);
       if (!chosen) return false;
       const pickupMerchants = buildPickupMerchantsList(order, merchants);
+      const nextStatus =
+        order.status === 'pending' || order.status === 'confirmed'
+          ? 'preparing'
+          : order.status;
       await updateDoc(doc(db, 'orders', order.id), {
         assignedCourierId: chosen.id,
         assignedCourierName: chosen.name,
         assignedCourierPhone: chosen.phone,
         pickupMerchants,
+        status: nextStatus,
         courierNotifiedAt: serverTimestamp(),
         courierSeen: false,
         updatedAt: serverTimestamp(),
       });
+      if (nextStatus !== order.status) {
+        void syncMerchantOrdersStatus(order.id, order.items, nextStatus);
+      }
       return true;
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `orders/${order.id}`);

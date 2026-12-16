@@ -1000,6 +1000,13 @@ export interface Order {
   assignedCourierId?: string;
   assignedCourierName?: string;
   assignedCourierPhone?: string;
+  /** Live courier GPS location shared while status is out_for_delivery */
+  courierLat?: number;
+  courierLng?: number;
+  courierLocationUpdatedAtMs?: number;
+  /** Optional customer delivery pin GPS shared for live ETA & route */
+  customerLat?: number;
+  customerLng?: number;
   deliveredAt?: unknown;
   codCollected?: boolean;
   courierNotifiedAt?: unknown;
@@ -1030,6 +1037,18 @@ export interface Order {
   transferReviewNote?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export type OrderChatSenderRole = 'customer' | 'courier' | 'supervisor';
+
+export interface OrderCourierMessage {
+  id: string;
+  orderId: string;
+  senderUid: string;
+  senderName: string;
+  senderRole: OrderChatSenderRole;
+  text: string;
+  createdAt?: unknown;
 }
 
 export interface ReferralCodeDoc {
@@ -2387,31 +2406,31 @@ export const ORDER_STATUS_META: Record<
   { label: string; stepIndex: number; textClass: string; bgClass: string }
 > = {
   pending: {
-    label: 'قيد المراجعة',
+    label: 'تم استلام الأوردر للمطعم أو المحل',
     stepIndex: 0,
     textClass: 'text-amber-800',
     bgClass: 'bg-amber-50 border-amber-200',
   },
   confirmed: {
-    label: 'تم الاستلام',
+    label: 'تم تجهيز الأوردر والانتهاء',
     stepIndex: 1,
     textClass: 'text-sky-800',
     bgClass: 'bg-sky-50 border-sky-200',
   },
   preparing: {
-    label: 'جاري التجهيز',
+    label: 'جاري إرسال الدليفري',
     stepIndex: 2,
     textClass: 'text-indigo-800',
     bgClass: 'bg-indigo-50 border-indigo-200',
   },
   out_for_delivery: {
-    label: 'جاري التوصيل',
+    label: 'تم استلام الدليفري للأوردر',
     stepIndex: 3,
     textClass: 'text-orange-800',
     bgClass: 'bg-orange-50 border-orange-200',
   },
   delivered: {
-    label: 'تم التوصيل',
+    label: 'تم توصيل الأوردر',
     stepIndex: 4,
     textClass: 'text-emerald-800',
     bgClass: 'bg-emerald-50 border-emerald-200',
