@@ -44,7 +44,7 @@ import {
 } from '../lib/firebase';
 import { SANAD_LOGO_URL } from '../data/catalogData';
 import { FEATURE_FLAGS } from '../utils/featureFlags';
-import { EmployeeVerification, Order, ReferralClaimDoc, UserProfile } from '../types';
+import { EmployeeVerification, Order, QrCreditPayment, ReferralClaimDoc, UserProfile } from '../types';
 import {
   clearBiometricCredential,
   enrollFingerprintCredential,
@@ -91,9 +91,11 @@ interface CustomerAuthViewProps {
   isSupervisor: boolean;
   isSiteOwner: boolean;
   customerOrders: Order[];
+  customerQrPayments?: QrCreditPayment[];
   onProfileSaved: () => void;
   onOpenPrivacy: () => void;
   onGoToTrackOrders: () => void;
+  onOpenQrPay?: () => void;
   onOpenActivityLog?: () => void;
   darkMode?: boolean;
   onToggleDarkMode?: () => void;
@@ -114,9 +116,11 @@ export function CustomerAuthView({
   isSupervisor,
   isSiteOwner,
   customerOrders,
+  customerQrPayments = [],
   onProfileSaved,
   onOpenPrivacy,
   onGoToTrackOrders,
+  onOpenQrPay,
   onOpenActivityLog,
   darkMode = false,
   onToggleDarkMode,
@@ -1109,9 +1113,11 @@ export function CustomerAuthView({
           companyName={userProfile?.companyName || companyName}
           customerName={userProfile?.fullName || fullName || userDisplayName || ''}
           orders={customerOrders}
+          qrPayments={customerQrPayments}
           employeeVerification={employeeVerification}
           userProfile={userProfile}
           onGoToTrackOrders={onGoToTrackOrders}
+          onOpenQrPay={onOpenQrPay}
         />
       ) : userUid ? (
         <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-2.5">

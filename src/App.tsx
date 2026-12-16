@@ -16,7 +16,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { ArrowUpDown, Ban, BellRing, Bike, Building2, CalendarCheck2, Car, CarFront, CheckCircle2, ChevronDown, Clock, Coins, CreditCard, Droplets, Eye, Flame, HeartPulse, KeyRound, Laptop, Lock, LogIn, Mail, MapPin, MessageSquare, Package, Phone, Search, ShieldAlert, ShieldCheck, ShoppingBag, SlidersHorizontal, Smartphone, Sparkles, Star, Stethoscope, Store, Tag, Truck, UserCheck, UtensilsCrossed, Volume2, VolumeX, Wrench, X } from 'lucide-react';
-import { auth, db, handleFirestoreError, OperationType } from './lib/firebase';
+import { auth, consumeGoogleRedirectResult, db, handleFirestoreError, OperationType } from './lib/firebase';
 import { DEFAULT_PROMOTIONS, mergeActiveHeroSlides, SANAD_LOGO_URL } from './data/catalogData';
 import { useSeedCatalog } from './hooks/useSeedCatalog';
 import { useDarkMode } from './hooks/useDarkMode';
@@ -134,6 +134,7 @@ import {
   ProductRatingSummary,
   PromotionNotification,
   PublicPartner,
+  QrCreditPayment,
   RecurringShoppingList,
   RestaurantProfile,
   RestaurantPromoSlide,
@@ -412,6 +413,9 @@ const HalawanyDirectoryView = lazyWithRetry(() =>
 );
 const SanadCashView = lazyWithRetry(() =>
   import('./components/SanadCashView').then((m) => ({ default: m.SanadCashView }))
+);
+const QrCreditPaymentView = lazyWithRetry(() =>
+  import('./components/QrCreditPaymentView').then((m) => ({ default: m.QrCreditPaymentView }))
 );
 const SanadClinicView = lazyWithRetry(() =>
   import('./components/SanadClinicView').then((m) => ({ default: m.SanadClinicView }))
@@ -1227,8 +1231,9 @@ function SanadStoreApp() {
   const [dueRestockToast, setDueRestockToast] = useState<RestockReminder | null>(null);
   const processedDueRemindersRef = useRef<Set<string>>(new Set());
 
-  // Customer Orders, Welcome Greeting & Real-Time Status Change Push Alerts
+  // Customer Orders, QR Credit Payments, Welcome Greeting & Real-Time Status Change Push Alerts
   const [customerOrders, setCustomerOrders] = useState<Order[]>([]);
+  const [customerQrPayments, setCustomerQrPayments] = useState<QrCreditPayment[]>([]);
   const [liveOrderStatusToast, setLiveOrderStatusToast] = useState<Order | null>(null);
   const [orderStatusAlerts, setOrderStatusAlerts] = useState<OrderStatusNotificationItem[]>([]);
   const [welcomeNotification, setWelcomeNotification] = useState<SavedWelcomeNotification | null>(
@@ -1429,6 +1434,11 @@ function SanadStoreApp() {
   useEffect(() => {
     let unsubProfile: (() => void) | null = null;
     let unsubSupervisor: (() => void) | null = null;
+
+    // Resolve any pending Google redirect login (used as fallback when popups are blocked)
+    void consumeGoogleRedirectResult().catch((err) => {
+      console.warn('Google redirect sign-in result error:', err);
+    });
 
     const unsubAuth = onAuthStateChanged(auth, async (user) => {
       if (unsubProfile) {
@@ -3769,6 +3779,33 @@ function SanadStoreApp() {
     }, 10000);
     return () => window.clearTimeout(timer);
   }, [welcomeToast]);
+
+  // Real-Time Verified Customer QR Credit Payments Listener (for live Revolving Credit Limit sync)
+  useEffect(() => {
+    if (!firebaseUser || !isVerifiedCustomer) {
+      setCustomerQrPayments([]);
+      return;
+    }
+    const q = query(
+      collection(db, 'qrCreditPayments'),
+      where('customerId', '==', firebaseUser.uid),
+      limit(60)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<QrCreditPayment, 'id'>),
+        }));
+        setCustomerQrPayments(list);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'qrCreditPayments');
+      }
+    );
+    return () => unsub();
+  }, [firebaseUser, isVerifiedCustomer]);
 
   // Real-Time Verified Customer Orders Listener (for Employee Credit Statement & Live Order Status Push Alerts)
   useEffect(() => {
@@ -8553,8 +8590,13 @@ function SanadStoreApp() {
               isSupervisor={isSupervisor}
               isSiteOwner={isSiteOwner}
               customerOrders={customerOrders}
+              customerQrPayments={customerQrPayments}
               onGoToTrackOrders={() => {
                 setActivePage('track');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              onOpenQrPay={() => {
+                setActivePage('qr_credit_pay');
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
               onOpenActivityLog={() => {
@@ -8806,6 +8848,29 @@ function SanadStoreApp() {
               }}
               onGoToGameya={() => {
                 setActivePage(FEATURE_FLAGS.sanadGameya ? 'gameya' : 'store');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+            />
+          )}
+
+          {/* IN-STORE QR CREDIT LIMIT PAYMENT PAGE */}
+          {activePage === 'qr_credit_pay' && (
+            <QrCreditPaymentView
+              userUid={firebaseUser?.uid ?? null}
+              userEmail={firebaseUser?.email ?? null}
+              userProfile={userProfile}
+              employeeVerification={employeeVerification}
+              isVerifiedEmployee={isVerifiedEmployee}
+              isSupervisor={isSupervisor}
+              orders={customerOrders}
+              qrPayments={customerQrPayments}
+              onBack={() => {
+                setSelectedCategory('all');
+                setActivePage('store');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              onGoToAuth={() => {
+                setActivePage('auth');
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
             />
@@ -9524,6 +9589,7 @@ function SanadStoreApp() {
             userUid={firebaseUser?.uid ?? null}
             userProfile={userProfile}
             customerOrders={customerOrders}
+            customerQrPayments={customerQrPayments}
             employeeVerification={employeeVerification}
             isVerifiedEmployee={isVerifiedEmployee}
             employeeVerificationStatus={employeeVerification?.status ?? null}

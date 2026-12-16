@@ -11,6 +11,7 @@ import {
   MapPin,
   MessageSquare,
   PhoneCall,
+  QrCode,
   RotateCcw,
   ShieldCheck,
   Store,
@@ -142,6 +143,24 @@ export function SidebarPanel({
         <div className="px-4 py-3.5 bg-[#F8F9FA]/80 space-y-2.5">
           <LanguageToggleButton variant="sidebar" />
           <ThemeColorPicker variant="sidebar" />
+          {/* Quick Access: الدفع بالحد الائتماني QR */}
+          <button
+            type="button"
+            onClick={() => openDedicatedPage('qr_credit_pay')}
+            className={`w-full inline-flex items-center justify-between gap-1.5 px-3 py-2.5 text-xs font-bold rounded-xl text-center transition-colors cursor-pointer border ${
+              activePage === 'qr_credit_pay'
+                ? 'bg-[#D81B60] text-white border-[#D81B60] shadow-xs'
+                : 'bg-[#D81B60]/5 text-[#D81B60] border-[#D81B60]/25 hover:bg-[#D81B60]/10'
+            }`}
+          >
+            <span className="inline-flex items-center gap-2">
+              <QrCode className="w-4 h-4 shrink-0" />
+              <span>{isEn ? 'Pay in Stores (QR Credit)' : 'الدفع في المحلات بـ QR'}</span>
+            </span>
+            <span className="text-[10px] font-black px-1.5 py-0.5 rounded-md bg-white/80 text-[#D81B60]">
+              {isEn ? 'NEW' : 'جديد'}
+            </span>
+          </button>
           {/* Quick Access: شركائنا */}
           <button
             type="button"

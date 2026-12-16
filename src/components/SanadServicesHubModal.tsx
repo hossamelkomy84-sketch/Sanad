@@ -12,6 +12,7 @@ import {
   Droplets,
   Gift,
   HeartPulse,
+  QrCode,
   SearchCheck,
   Shirt,
   Sparkles,
@@ -317,6 +318,16 @@ const SERVICE_GROUPS: Array<{ id: string; title: string; items: ServiceItemConfi
         icon: SearchCheck,
         iconBg: 'bg-emerald-50 border-emerald-200',
         iconColor: 'text-emerald-700',
+      },
+      {
+        page: 'qr_credit_pay' as ActivePage,
+        title: 'الدفع بالحد الائتماني QR',
+        subtitle: 'ادفع في المحلات المتعاقدة بالرصيد الائتماني عبر كود QR',
+        badge: 'جديد',
+        badgeTone: 'teal',
+        icon: QrCode,
+        iconBg: 'bg-[#D81B60]/10 border-[#D81B60]/25',
+        iconColor: 'text-[#D81B60]',
       },
       ...(FEATURE_FLAGS.sanadGameya
         ? [

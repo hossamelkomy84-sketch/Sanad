@@ -55,6 +55,7 @@ export type ActivePage =
   | 'group_order'
   | 'gameya'
   | 'sanad_cash'
+  | 'qr_credit_pay'
   | 'sanad_clinic'
   | 'sanad_delivery'
   | 'sanad_car'

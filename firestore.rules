@@ -1210,12 +1210,7 @@ service cloud.firestore {
     || (total > 0 && fee >= total * 0.08 - 1 && fee <= total * 0.08 + 1 && net >= total - fee - 0.02 && net <= total - fee + 0.02);
   }
   function isValidWaterPricing(d) {
-   return only(d, [
-    'price5TonEgp', 'price10TonEgp', 'price20TonEgp', 'price25TonEgp',
-    'appCommissionPercent', 'priceNote', 'updatedByName', 'updatedAt'
-    ])
-    && n50k(d.price5TonEgp) && n50k(d.price10TonEgp) && n50k(d.price20TonEgp) && n50k(d.price25TonEgp)
-    && d.appCommissionPercent == 8 && d.updatedAt is timestamp;
+   return d.keys().size() <= 10 && n50k(d.price5TonEgp) && n50k(d.price10TonEgp) && d.appCommissionPercent == 8 && d.updatedAt is timestamp;
   }
   function isValidWaterDriver(d) {
    return only(d, [
@@ -1383,25 +1378,10 @@ service cloud.firestore {
     && d.completionPhotoUrls is list && cRat(d);
   }
   function isValidCleaningPricing(d) {
-   return only(d, [
-    'checkoutBaseNetEgp', 'checkoutPerRoomNetEgp', 'checkoutSuppliesNetEgp',
-    'hourlyPerHourNetEgp', 'hourlySuppliesNetEgp',
-    'deepBaseNetEgp', 'deepPerRoomNetEgp', 'deepSuppliesNetEgp',
-    'postFinishingBaseNetEgp', 'postFinishingPerRoomNetEgp', 'postFinishingSuppliesNetEgp',
-    'extraAreaPerSqmNetEgp', 'priceNote', 'updatedByName', 'updatedAt'
-    ])
-    && n50k(d.checkoutBaseNetEgp) && n50k(d.deepBaseNetEgp) && n50k(d.postFinishingBaseNetEgp)
-    && n0(d.hourlyPerHourNetEgp, 10000) && n0(d.extraAreaPerSqmNetEgp, 500) && d.updatedAt is timestamp;
+   return d.keys().size() <= 16 && n50k(d.checkoutBaseNetEgp) && n50k(d.deepBaseNetEgp) && d.updatedAt is timestamp;
   }
   function isValidHomeCarePricing(d) {
-   return only(d, [
-    'injectionNetEgp', 'ivDripNetEgp', 'vitalsCheckNetEgp', 'woundDressingNetEgp',
-    'catheterElderlyNetEgp', 'customNursingNetEgp', 'extraServicePercent',
-    'urgentSurchargeNetEgp', 'priceNote', 'updatedByName', 'updatedAt'
-    ])
-    && n50k(d.injectionNetEgp) && n50k(d.ivDripNetEgp) && n50k(d.vitalsCheckNetEgp)
-    && n50k(d.woundDressingNetEgp) && n50k(d.catheterElderlyNetEgp) && n50k(d.customNursingNetEgp)
-    && isInt(d.extraServicePercent, 10, 100) && n0(d.urgentSurchargeNetEgp, 5000) && d.updatedAt is timestamp;
+   return d.keys().size() <= 12 && n50k(d.injectionNetEgp) && isInt(d.extraServicePercent, 10, 100) && d.updatedAt is timestamp;
   }
   function isValidAptOwnerSummary(d) {
    return only(d, [
@@ -1459,15 +1439,7 @@ service cloud.firestore {
     && d.status in ['pending', 'confirmed', 'blocked_by_owner', 'cancelled'];
   }
   function isValidLaundryPricing(d) {
-   return only(d, [
-    'carpetPerSqmEgp', 'silkCarpetPerSqmEgp', 'suitDryCleanEgp', 'coatDressEgp',
-    'regularPieceEgp', 'abayaGalabeyaEgp', 'blanketDuvetEgp', 'beddingSetEgp',
-    'curtainPieceEgp', 'deliveryFeeEgp', 'freeDeliveryMinEgp', 'expressSurchargeEgp',
-    'priceNote', 'updatedByName', 'updatedAt'
-    ])
-    && n50k(d.carpetPerSqmEgp) && n50k(d.silkCarpetPerSqmEgp)
-    && n50k(d.suitDryCleanEgp) && n50k(d.regularPieceEgp)
-    && n50k(d.deliveryFeeEgp) && d.updatedAt is timestamp;
+   return d.keys().size() <= 16 && n50k(d.carpetPerSqmEgp) && n50k(d.deliveryFeeEgp) && d.updatedAt is timestamp;
   }
   function isValidLaundryRequest(d) {
    return only(d, [
@@ -1949,9 +1921,8 @@ service cloud.firestore {
   }
   match /promotions/{promoId} {
    allow read: if resource == null || ex().active || opsOwn();
-   allow create, update: if opsOwn() && vid(promoId) && isValidPromotion(inc())
-    && (resource == null ? (isMe(inc().createdBy) && frTs()) : (kpTs() && noChg(['createdBy', 'createdAt'])));
-   allow delete: if opsOwn();
+   allow write: if opsOwn() && (request.resource == null || (vid(promoId) && isValidPromotion(inc())
+    && (resource == null ? (isMe(inc().createdBy) && frTs()) : (kpTs() && noChg(['createdBy', 'createdAt'])))));
   }
   match /wishlistItems/{itemId} {
    allow read: if ver() && ((resource == null && itemId.split('__')[0] == uid()) || (resource != null && isMe(ex().userId)));
@@ -1962,15 +1933,13 @@ service cloud.firestore {
   match /promoCodes/{codeId} {
    allow get: if vid(codeId);
    allow list: if opsOwn();
-   allow create, update: if opsOwn() && vid(codeId) && isValidPromoCode(inc()) && codeId == inc().code
-    && (resource == null ? (isMe(inc().createdBy) && frTs()) : (kpTs() && noChg(['code', 'createdBy', 'createdAt'])));
-   allow delete: if opsOwn();
+   allow write: if opsOwn() && (request.resource == null || (vid(codeId) && isValidPromoCode(inc()) && codeId == inc().code
+    && (resource == null ? (isMe(inc().createdBy) && frTs()) : (kpTs() && noChg(['code', 'createdBy', 'createdAt'])))));
   }
   match /companyLimits/{companyId} {
    allow get: if ver();
    allow list: if scFin('users_hr');
-   allow create, update: if opsOwn() && isValidCompanyLimit(inc()) && uNow() && vid(companyId);
-   allow delete: if opsOwn();
+   allow write: if opsOwn() && (request.resource == null || (isValidCompanyLimit(inc()) && uNow() && vid(companyId)));
   }
   match /merchants/{merchantId} {
    allow read: if scFin('store_ops') || isMyEmailId(merchantId);
@@ -2255,15 +2224,13 @@ service cloud.firestore {
   }
   match /heroSlides/{slideId} {
    allow read: if resource == null || ex().active || scSt();
-   allow create, update: if scSt() && vid(slideId) && isValidHeroSlide(inc())
-    && (resource == null ? (isMe(inc().createdByUid) && frTs()) : (kpTs() && noChg(['createdByUid', 'createdByName', 'createdAt'])));
-   allow delete: if scSt();
+   allow write: if scSt() && (request.resource == null || (vid(slideId) && isValidHeroSlide(inc())
+    && (resource == null ? (isMe(inc().createdByUid) && frTs()) : (kpTs() && noChg(['createdByUid', 'createdByName', 'createdAt'])))));
   }
   match /restaurantPromoSlides/{slideId} {
    allow read: if resource == null || ex().active || scSt();
-   allow create, update: if scSt() && vid(slideId) && isValidRestaurantPromoSlide(inc())
-    && (resource == null ? (isMe(inc().createdByUid) && frTs()) : (kpTs() && noChg(['createdByUid', 'createdByName', 'createdAt'])));
-   allow delete: if scSt();
+   allow write: if scSt() && (request.resource == null || (vid(slideId) && isValidRestaurantPromoSlide(inc())
+    && (resource == null ? (isMe(inc().createdByUid) && frTs()) : (kpTs() && noChg(['createdByUid', 'createdByName', 'createdAt'])))));
   }
   match /clinicChats/{chatId} {
    allow read: if ver() && (resource == null || isMe(ex().patientId) || isMe(ex().doctorOwnerUid) || scCl());
@@ -2556,7 +2523,7 @@ service cloud.firestore {
    allow delete: if scMv();
   }
   match /waterTankerPricing/{configId} {
-   allow get, list: if true;
+   allow read: if true;
    allow create, update: if vid(configId) && scWt() && isValidWaterPricing(inc()) && uNow();
    allow delete: if scWt();
   }
@@ -2693,9 +2660,8 @@ service cloud.firestore {
   }
   match /financialEntries/{entryId} {
    allow read: if finAdm();
-   allow create, update: if finAdm() && vid(entryId) && isValidFinancialEntry(inc())
-    && (resource == null ? (isMe(inc().recordedByUid) && frTs()) : (kpTs() && noChg(['recordedByUid', 'createdAt'])));
-   allow delete: if finAdm();
+   allow write: if finAdm() && (request.resource == null || (vid(entryId) && isValidFinancialEntry(inc())
+    && (resource == null ? (isMe(inc().recordedByUid) && frTs()) : (kpTs() && noChg(['recordedByUid', 'createdAt'])))));
   }
   match /apartmentListings/{listingId} {
    allow read: if eStI(['approved', 'rented']) || (ver() && isMe(ex().ownerId)) || scA('');
@@ -2790,14 +2756,12 @@ service cloud.firestore {
    allow delete: if hSc('sanad_cleaning');
   }
   match /cleaningPricing/{configId} {
-   allow get, list: if true;
-   allow create, update: if vid(configId) && hSc('sanad_cleaning') && isValidCleaningPricing(inc()) && uNow();
-   allow delete: if hSc('sanad_cleaning');
+   allow read: if true;
+   allow write: if hSc('sanad_cleaning') && (request.resource == null || (vid(configId) && isValidCleaningPricing(inc()) && uNow()));
   }
   match /laundryPricing/{configId} {
-   allow get, list: if true;
-   allow create, update: if vid(configId) && hSc('sanad_laundry') && isValidLaundryPricing(inc()) && uNow();
-   allow delete: if hSc('sanad_laundry');
+   allow read: if true;
+   allow write: if hSc('sanad_laundry') && (request.resource == null || (vid(configId) && isValidLaundryPricing(inc()) && uNow()));
   }
   match /laundryRequests/{requestId} {
    allow read: if ver() && (
@@ -2854,9 +2818,8 @@ service cloud.firestore {
    allow delete: if scAp();
   }
   match /homeCarePricing/{configId} {
-   allow get, list: if true;
-   allow create, update: if vid(configId) && hSc('sanad_home_care') && isValidHomeCarePricing(inc()) && uNow();
-   allow delete: if hSc('sanad_home_care');
+   allow read: if true;
+   allow write: if hSc('sanad_home_care') && (request.resource == null || (vid(configId) && isValidHomeCarePricing(inc()) && uNow()));
   }
   function matchAptBkAfter(bookingId, s) {
    return existsAfter(/databases/$(database)/documents/apartmentBookings/$(bookingId))
@@ -2905,7 +2868,7 @@ service cloud.firestore {
    allow delete: if ver() && (hSc('sanad_laundry') || (isMe(ex().uid) && eStI(['pending', 'rejected'])));
   }
   match /apartmentCalendarBlocks/{blockId} {
-   allow get, list: if true;
+   allow read: if true;
    allow create: if ver() && isValidAptCalendarBlock(inc()) && vid(blockId) && frTs() && (
     (stP() && isMe(inc().renterId) && inc().bookingId == blockId && matchAptBkAfter(blockId, inc()))
     || (iSt('blocked_by_owner') && isMe(inc().ownerId) && inc().bookingId == '' && inc().renterId == ''
@@ -3087,5 +3050,47 @@ service cloud.firestore {
    );
    allow delete: if scSt();
   }
+  match /qrCreditPayments/{voucherId} {
+   function mRd() {
+    let id = myEmId();
+    return hasEm() && docEx('merchants', id) && docGet('merchants', id).status == 'approved'
+     && (ex().merchantId == id || (eSt('pending') && (ex().targetMerchantId == '' || ex().targetMerchantId == id)));
+   }
+   function mUp() {
+    let id = myEmId();
+    return hasEm() && docEx('merchants', id) && docGet('merchants', id).status == 'approved' && (
+     (eSt('pending') && iSt('redeemed') && ex().expiresAtMs >= request.time.toMillis()
+      && inc().merchantId == id && (ex().targetMerchantId == '' || ex().targetMerchantId == id)
+      && isMe(inc().redeemedByUid) && inc().redeemedAt == now()
+      && chg(['status', 'merchantId', 'merchantShopName', 'merchantOwnerName', 'merchantPhone', 'merchantEmail', 'redeemedByUid', 'redeemedAt', 'updatedAt']))
+     || (ex().merchantId == id && eStI(['redeemed', 'invoice_rejected']) && iSt('invoice_submitted')
+      && isStr(inc().invoiceNumber, 1, 60) && isStr(inc().invoiceImageUrl, 30, 210000)
+      && isStr(inc().merchantPayoutChannel, 3, 30) && isStr(inc().merchantPayoutAccount, 4, 100)
+      && inc().invoiceSubmittedAt == now()
+      && chg(['status', 'invoiceNumber', 'invoiceImageUrl', 'merchantPayoutChannel', 'merchantPayoutAccount', 'merchantPayoutAccountName', 'merchantNote', 'invoiceSubmittedAt', 'updatedAt']))
+    );
+   }
+   allow read: if ver() && (isMe(ex().customerId) || scFin('store_ops') || mRd());
+   allow create: if ver()
+    && isMe(inc().customerId) && isInt(inc().amount, 10, 100000)
+    && inc().paymentMethod in ['salary', 'installment3']
+    && inc().expiresAtMs is int && inc().expiresAtMs >= request.time.toMillis() && inc().expiresAtMs <= request.time.toMillis() + 600000
+    && iSt('pending') && (siteOwn() || isVerifiedEmployee())
+    && inc().merchantId == '' && inc().invoiceImageUrl == '' && inc().payoutReference == ''
+    && inc().paidInstallments.size() == 0 && frTs();
+   allow update: if ver() && kpTs()
+    && inc().customerId == ex().customerId && inc().amount == ex().amount
+    && inc().paymentMethod == ex().paymentMethod && inc().voucherCode == ex().voucherCode
+    && (
+     (meC() && eSt('pending') && iSt('cancelled') && chg(['status', 'updatedAt']))
+     || mUp()
+     || (scFin('store_ops') && (
+      (!eSt('paid_out') && iStI(['approved', 'invoice_rejected', 'cancelled']))
+      || (eStI(['invoice_submitted', 'approved']) && iSt('paid_out') && isStr(inc().payoutReference, 2, 100))
+      || (inc().paidInstallments is list && inc().paidInstallments.size() <= 3 && chg(['paidInstallments', 'lastPaymentRecordedBy', 'lastPaymentRecordedAt', 'updatedAt']))
+     ))
+    );
+  }
  }
 }
+

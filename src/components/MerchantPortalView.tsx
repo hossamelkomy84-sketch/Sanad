@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { signInWithPopup } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -27,6 +26,7 @@ import {
   Package,
   Phone,
   Plus,
+  QrCode,
   RefreshCw,
   ShieldCheck,
   Star,
@@ -40,7 +40,13 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  db,
+  handleFirestoreError,
+  mapFirebaseAuthError,
+  OperationType,
+  signInWithGoogleSmart,
+} from '../lib/firebase';
 import {
   CategoryId,
   emailToId,
@@ -73,8 +79,9 @@ import { compressImageFileToDataUrl } from '../utils/imageUpload';
 import { ProductImagePicker } from './ProductImagePicker';
 import { MerchantAccountStatementPanel } from './MerchantAccountStatementPanel';
 import { MerchantReviewsSection } from './MerchantReviewsSection';
+import { MerchantQrPosPanel } from './MerchantQrPosPanel';
 
-export type MerchantWorkspaceTab = 'orders' | 'statement' | 'catalog' | 'reviews';
+export type MerchantWorkspaceTab = 'orders' | 'qr_pos' | 'statement' | 'catalog' | 'reviews';
 
 const DEFAULT_RESTAURANT_COVER = '/src/assets/images/cat_restaurants_cafes_1795184669133.jpg';
 
@@ -436,9 +443,10 @@ export function MerchantPortalView({
     setSigningIn(true);
     setAuthError(null);
     try {
-      await signInWithPopup(auth, googleProvider);
-    } catch {
-      setAuthError('تعذر تسجيل الدخول حالياً. يرجى السماح بالنوافذ المنبثقة والمحاولة مرة أخرى.');
+      await signInWithGoogleSmart();
+    } catch (err) {
+      console.error('Merchant Google Sign-In failed:', err);
+      setAuthError(mapFirebaseAuthError(err));
     } finally {
       setSigningIn(false);
     }
@@ -2400,8 +2408,8 @@ export function MerchantPortalView({
         </div>
       </div>
 
-      {/* 4-Tab Merchant Account Navigation */}
-      <div className="bg-white border border-slate-200 rounded-xl p-1.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-1.5 print:hidden">
+      {/* 5-Tab Merchant Account Navigation */}
+      <div className="bg-white border border-slate-200 rounded-xl p-1.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-1.5 print:hidden">
         <button
           type="button"
           onClick={() => setMerchantTab('orders')}
@@ -2422,6 +2430,19 @@ export function MerchantPortalView({
               {unreadMerchantOrdersCount}
             </span>
           )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setMerchantTab('qr_pos')}
+          className={`inline-flex items-center justify-center gap-2 px-4 py-3 rounded-lg text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+            merchantTab === 'qr_pos'
+              ? 'bg-[#D81B60] text-white shadow-xs'
+              : 'text-[#D81B60] bg-[#D81B60]/5 hover:bg-[#D81B60]/10'
+          }`}
+        >
+          <QrCode className="w-4 h-4" />
+          <span>كاشير مسح QR والفواتير</span>
         </button>
 
         <button
@@ -2511,6 +2532,20 @@ export function MerchantPortalView({
       </div>
     </>
   );
+
+  // If the approved merchant is viewing QR POS Scanner & Invoice Settlements tab
+  if (merchantTab === 'qr_pos') {
+    return (
+      <div className="space-y-6">
+        {approvedMerchantHeaderAndTabs}
+        <MerchantQrPosPanel
+          userUid={userUid}
+          userEmail={userEmail || ''}
+          merchant={myMerchant}
+        />
+      </div>
+    );
+  }
 
   // If the approved merchant is viewing Customer Reviews tab
   if (merchantTab === 'reviews') {

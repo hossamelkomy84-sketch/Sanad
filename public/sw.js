@@ -5,7 +5,7 @@ try {
   // Ignore if notification helper is unavailable
 }
 
-const CACHE_VERSION = 'sanad-sw-v3';
+const CACHE_VERSION = 'sanad-sw-v4';
 const FONT_CACHE = 'sanad-fonts-v1';
 const IMAGE_CACHE = 'sanad-images-v1';
 const CHUNK_CACHE = 'sanad-chunks-v1';
@@ -86,12 +86,15 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Never intercept API calls or Firestore/Auth traffic
-  if (url.pathname.startsWith('/api/')) return;
+  // Never intercept API calls, Firebase Auth handler routes, or Google Sign-In traffic
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/__/auth/')) return;
   if (
     url.hostname.includes('firestore.googleapis.com') ||
     url.hostname.includes('identitytoolkit.googleapis.com') ||
-    url.hostname.includes('securetoken.googleapis.com')
+    url.hostname.includes('securetoken.googleapis.com') ||
+    url.hostname.includes('accounts.google.com') ||
+    url.hostname.includes('firebaseapp.com') ||
+    url.hostname.includes('apis.google.com')
   ) {
     return;
   }

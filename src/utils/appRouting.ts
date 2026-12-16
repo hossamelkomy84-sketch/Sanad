@@ -33,6 +33,7 @@ export const VALID_PAGES: readonly ActivePage[] = [
   'group_order',
   'gameya',
   'sanad_cash',
+  'qr_credit_pay',
   'sanad_clinic',
   'sanad_delivery',
   'sanad_car',
@@ -194,6 +195,7 @@ export function parseHashRoute(allowSavedFallback = false): ParsedRoute {
     normalized === 'orders' ||
     normalized === 'gameya' ||
     normalized === 'sanad_cash' ||
+    normalized === 'qr_credit_pay' ||
     normalized === 'sanad_clinic' ||
     normalized === 'sanad_delivery' ||
     normalized === 'sanad_car' ||
@@ -242,6 +244,9 @@ export function parseHashRoute(allowSavedFallback = false): ParsedRoute {
     normalized === 'devices'
   ) {
     return { page: 'activity_log', category: 'all', merchantId: 'all' };
+  }
+  if (normalized === 'qr-pay' || normalized === 'qr' || normalized === 'qr-credit') {
+    return { page: 'qr_credit_pay', category: 'all', merchantId: 'all' };
   }
   if (normalized === 'clinic') {
     return { page: 'sanad_clinic', category: 'all', merchantId: 'all' };
@@ -476,6 +481,11 @@ export function resolveRouteHashAndTitle({
       targetHash = '#/sanad_cash';
       arTitle = 'سند كاش (قريباً) — سند';
       enTitle = 'Sanad Cash (Coming Soon) — SANAD';
+      break;
+    case 'qr_credit_pay':
+      targetHash = '#/qr-pay';
+      arTitle = 'الدفع بالحد الائتماني عبر QR — سند';
+      enTitle = 'QR Credit Limit Payment — SANAD';
       break;
     case 'sanad_clinic':
       targetHash = '#/sanad_clinic';

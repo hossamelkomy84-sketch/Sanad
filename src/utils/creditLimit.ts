@@ -2,6 +2,7 @@ import {
   DEFAULT_MONTHLY_CREDIT_LIMIT_EGP,
   EmployeeVerification,
   Order,
+  QrCreditPayment,
   UserProfile,
 } from '../types';
 import { getOrderCreatedDate } from './exportUtils';
@@ -134,15 +135,86 @@ export function computeInstallment3Split(
   return [first, second, third];
 }
 
+const ACTIVE_QR_DEDUCTION_STATUSES = new Set([
+  'redeemed',
+  'invoice_submitted',
+  'invoice_rejected',
+  'approved',
+  'paid_out',
+]);
+
+function getQrPaymentDate(qr: QrCreditPayment): Date {
+  const ts = qr.redeemedAt || qr.createdAt;
+  if (ts && typeof ts === 'object' && 'toDate' in ts && typeof (ts as { toDate: () => Date }).toDate === 'function') {
+    return (ts as { toDate: () => Date }).toDate();
+  }
+  if (ts && typeof ts === 'object' && 'seconds' in ts && typeof (ts as { seconds: number }).seconds === 'number') {
+    return new Date((ts as { seconds: number }).seconds * 1000);
+  }
+  return new Date();
+}
+
+/**
+ * Returns the installment breakdown for an in-store QR credit payment (`salary` = 1 installment,
+ * `installment3` = 3 installments) once redeemed by a contracted merchant.
+ */
+export function getQrCreditInstallmentSlots(qr: QrCreditPayment): OrderInstallmentSlot[] {
+  if (!ACTIVE_QR_DEDUCTION_STATUSES.has(qr.status)) return [];
+  if (qr.paymentMethod !== 'salary' && qr.paymentMethod !== 'installment3') return [];
+
+  const paidSet = new Set<number>(
+    Array.isArray(qr.paidInstallments)
+      ? qr.paidInstallments.filter((n) => typeof n === 'number' && n >= 1 && n <= 3)
+      : []
+  );
+  const baseDate = getQrPaymentDate(qr);
+
+  if (qr.paymentMethod === 'salary') {
+    const dueDate = new Date(baseDate.getFullYear(), baseDate.getMonth() + 1, 1);
+    return [
+      {
+        number: 1,
+        label: 'دفعة عند المرتب (شراء QR)',
+        shortLabel: 'دفعة المرتب',
+        amount: Math.max(0, Math.round(qr.amount)),
+        dueDate,
+        isPaid: paidSet.has(1),
+      },
+    ];
+  }
+
+  const labels: [string, string, string] = [
+    'القسط الأول (1 من 3)',
+    'القسط الثاني (2 من 3)',
+    'القسط الثالث (3 من 3)',
+  ];
+  const shortLabels: [string, string, string] = ['القسط الأول', 'القسط الثاني', 'القسط الثالث'];
+  const splitAmounts = computeInstallment3Split(qr.amount, qr.monthlyInstallment);
+
+  return ([1, 2, 3] as const).map((num) => {
+    const dueDate = new Date(baseDate.getFullYear(), baseDate.getMonth() + num, 1);
+    return {
+      number: num,
+      label: labels[num - 1],
+      shortLabel: shortLabels[num - 1],
+      amount: splitAmounts[num - 1],
+      dueDate,
+      isPaid: paidSet.has(num),
+    };
+  });
+}
+
 /**
  * Computes the employee's real-time Revolving Credit Limit balance:
- * - Placing a credit order (`salary` / `installment3`) decreases `availableCredit` by the unpaid amount.
+ * - Placing a credit order (`salary` / `installment3`) or redeeming an in-store QR payment
+ *   decreases `availableCredit` by the unpaid amount immediately.
  * - Each confirmed paid installment (1st, 2nd, 3rd) immediately restores its amount back into `availableCredit`.
- * - Cancelling an order automatically releases its unpaid balance back into `availableCredit`.
+ * - Cancelling an order or voiding a QR payment automatically releases its unpaid balance back into `availableCredit`.
  */
 export function calculateRevolvingCreditSummary(
   orders: Order[],
-  totalLimit: number
+  totalLimit: number,
+  qrPayments: QrCreditPayment[] = []
 ): RevolvingCreditSummary {
   const safeLimit = Math.max(0, Math.round(totalLimit));
   let usedCredit = 0;
@@ -156,6 +228,27 @@ export function calculateRevolvingCreditSummary(
     if (order.paymentMethod !== 'salary' && order.paymentMethod !== 'installment3') continue;
 
     const slots = getOrderInstallmentSlots(order);
+    let hasUnpaid = false;
+
+    for (const slot of slots) {
+      if (slot.isPaid) {
+        restoredCredit += slot.amount;
+        paidInstallmentsCount += 1;
+      } else {
+        usedCredit += slot.amount;
+        unpaidInstallmentsCount += 1;
+        hasUnpaid = true;
+      }
+    }
+
+    if (hasUnpaid) {
+      activeCreditOrdersCount += 1;
+    }
+  }
+
+  for (const qr of qrPayments) {
+    if (!ACTIVE_QR_DEDUCTION_STATUSES.has(qr.status)) continue;
+    const slots = getQrCreditInstallmentSlots(qr);
     let hasUnpaid = false;
 
     for (const slot of slots) {

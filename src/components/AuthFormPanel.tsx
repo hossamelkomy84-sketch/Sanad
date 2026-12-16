@@ -2,13 +2,11 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import {
   ConfirmationResult,
   createUserWithEmailAndPassword,
-  GoogleAuthProvider,
   RecaptchaVerifier,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPhoneNumber,
-  signInWithPopup,
   updateProfile,
 } from 'firebase/auth';
 import {
@@ -25,7 +23,13 @@ import {
   Shield,
   User,
 } from 'lucide-react';
-import { applyAuthPersistence, auth, googleProvider } from '../lib/firebase';
+import {
+  applyAuthPersistence,
+  auth,
+  consumeGoogleRedirectResult,
+  mapFirebaseAuthError,
+  signInWithGoogleSmart,
+} from '../lib/firebase';
 import {
   getAutoLoginEnabled,
   getLastAuthHint,
@@ -49,48 +53,6 @@ type RecoveryChannel = 'email' | 'phone';
 
 interface AuthFormPanelProps {
   onAuthSuccess?: () => void;
-}
-
-function mapFirebaseAuthError(err: unknown): string {
-  const code = (err as { code?: string })?.code || '';
-  switch (code) {
-    case 'auth/invalid-email':
-      return 'صيغة البريد الإلكتروني غير صحيحة. يرجى التحقق منها.';
-    case 'auth/user-not-found':
-      return 'لا يوجد حساب مسجل بهذا البريد الإلكتروني. يمكنك إنشاء حساب جديد.';
-    case 'auth/wrong-password':
-    case 'auth/invalid-credential':
-      return 'البريد الإلكتروني أو كلمة السر غير صحيحة. يمكنك استخدام «نسيت كلمة السر؟» لاسترجاع حسابك.';
-    case 'auth/email-already-in-use':
-      return 'هذا البريد الإلكتروني مسجل مسبقاً. يرجى تسجيل الدخول أو استرجاع كلمة السر.';
-    case 'auth/weak-password':
-      return 'كلمة السر ضعيفة — يجب أن تتكون من 6 أحرف أو أرقام على الأقل.';
-    case 'auth/too-many-requests':
-      return 'تم إجراء محاولات كثيرة متتالية. يرجى الانتظار قليلاً ثم المحاولة مرة أخرى.';
-    case 'auth/popup-closed-by-user':
-    case 'auth/cancelled-popup-request':
-      return 'تم إغلاق نافذة تسجيل الدخول قبل إتمام العملية.';
-    case 'auth/popup-blocked':
-      return 'المتصفح حظر النافذة المنبثقة. يرجى السماح بالنوافذ المنبثقة والمحاولة مرة أخرى.';
-    case 'auth/operation-not-allowed':
-      return 'طريقة الدخول هذه غير مفعّلة بعد في إعدادات Firebase Authentication. يرجى تفعيل مزود (Email/Password أو Phone) من لوحة Firebase Console أو استخدام تسجيل الدخول عبر Google.';
-    case 'auth/invalid-phone-number':
-      return 'رقم الهاتف غير صحيح. يرجى إدخاله بصيغة صحيحة مثل 010xxxxxxxx أو +2010xxxxxxxx.';
-    case 'auth/invalid-verification-code':
-      return 'كود التحقق غير صحيح. يرجى مراجعة الرسالة النصية وإعادة المحاولة.';
-    case 'auth/code-expired':
-      return 'انتهت صلاحية كود التحقق. يرجى طلب إرسال رسالة جديدة.';
-    case 'auth/missing-phone-number':
-      return 'يرجى إدخال رقم الهاتف أولاً.';
-    case 'auth/quota-exceeded':
-      return 'تم الوصول للحد اليومي لرسائل التحقق SMS. يرجى استخدام الاسترجاع بالبريد الإلكتروني أو المحاولة لاحقاً.';
-    case 'auth/captcha-check-failed':
-      return 'تعذر التحقق الأمني (reCAPTCHA). يرجى إعادة المحاولة.';
-    case 'auth/network-request-failed':
-      return 'تعذر الاتصال بالإنترنت. يرجى التحقق من الشبكة والمحاولة مرة أخرى.';
-    default:
-      return 'تعذر إتمام العملية حالياً. يرجى التحقق من البيانات والمحاولة مرة أخرى.';
-  }
 }
 
 export function AuthFormPanel({ onAuthSuccess }: AuthFormPanelProps) {
@@ -160,21 +122,48 @@ export function AuthFormPanel({ onAuthSuccess }: AuthFormPanelProps) {
     void applyAuthPersistence(checked);
   }
 
+  // Complete any pending Google redirect login smoothly on mount
+  useEffect(() => {
+    let active = true;
+    void consumeGoogleRedirectResult()
+      .then((cred) => {
+        if (!active || !cred?.user) return;
+        setBiometricSessionUnlocked(true);
+        const displayName = cred.user.displayName || undefined;
+        saveLastAuthHint({
+          email: cred.user.email || undefined,
+          displayName,
+          provider: 'google',
+        });
+        onAuthSuccess?.();
+      })
+      .catch((err) => {
+        if (!active) return;
+        const code = (err as { code?: string })?.code || '';
+        if (code && code !== 'auth/no-auth-event') {
+          setErrorMsg(mapFirebaseAuthError(err));
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [onAuthSuccess]);
+
   async function handleGoogleSignIn(loginHintEmail?: string) {
     setGoogleLoading(true);
     setErrorMsg(null);
     setSuccessMsg(null);
+    // Keep user-gesture activation synchronous — NEVER await before signInWithPopup!
+    setAutoLoginEnabled(rememberMe);
     try {
-      setAutoLoginEnabled(rememberMe);
-      await applyAuthPersistence(rememberMe);
-      const provider = loginHintEmail ? new GoogleAuthProvider() : googleProvider;
-      if (loginHintEmail) {
-        provider.setCustomParameters({
-          login_hint: loginHintEmail,
-          prompt: 'select_account',
-        });
+      const cred = await signInWithGoogleSmart(loginHintEmail);
+      // If redirected on a top-level browser with blocked popups, navigation is in progress
+      if (!cred) {
+        return;
       }
-      const cred = await signInWithPopup(auth, provider);
+      if (!rememberMe) {
+        void applyAuthPersistence(false);
+      }
       setBiometricSessionUnlocked(true);
       const displayName = cred.user.displayName || undefined;
       saveLastAuthHint({
@@ -183,20 +172,24 @@ export function AuthFormPanel({ onAuthSuccess }: AuthFormPanelProps) {
         provider: 'google',
       });
       if (!hasReceivedWelcomeNotification(cred.user.uid) && displayName) {
-        const res = await showWelcomeAccountNotification(displayName, {
+        void showWelcomeAccountNotification(displayName, {
           requestPermissionIfDefault: true,
-        });
-        saveWelcomeNotificationRecord({
-          uid: cred.user.uid,
-          userName: res.cleanName,
-          message: res.body,
-          sentAtMs: Date.now(),
-          read: false,
-          toastShown: false,
-        });
+        })
+          .then((res) => {
+            saveWelcomeNotificationRecord({
+              uid: cred.user.uid,
+              userName: res.cleanName,
+              message: res.body,
+              sentAtMs: Date.now(),
+              read: false,
+              toastShown: false,
+            });
+          })
+          .catch(() => {});
       }
       onAuthSuccess?.();
     } catch (err) {
+      console.error('Google Sign-In failed:', err);
       setErrorMsg(mapFirebaseAuthError(err));
     } finally {
       setGoogleLoading(false);

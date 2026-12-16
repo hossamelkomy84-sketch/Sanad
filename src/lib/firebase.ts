@@ -3,9 +3,13 @@ import {
   browserLocalPersistence,
   browserSessionPersistence,
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   indexedDBLocalPersistence,
   setPersistence,
+  signInWithPopup,
+  signInWithRedirect,
+  UserCredential,
 } from 'firebase/auth';
 import {
   doc,
@@ -76,7 +80,133 @@ if (!getAutoLoginEnabled()) {
 }
 
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.addScope('email');
+googleProvider.addScope('profile');
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+function isInCrossOriginIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+function createGoogleProvider(loginHintEmail?: string): GoogleAuthProvider {
+  if (!loginHintEmail) return googleProvider;
+  const provider = new GoogleAuthProvider();
+  provider.addScope('email');
+  provider.addScope('profile');
+  provider.setCustomParameters({
+    login_hint: loginHintEmail,
+    prompt: 'select_account',
+  });
+  return provider;
+}
+
+/**
+ * Initiates Google Sign-In synchronously inside the click gesture (NO prior awaits!)
+ * so Safari, mobile Chrome, and popup blockers never reject window.open().
+ * Prefers signInWithPopup (required inside preview iframes), and automatically falls back
+ * to signInWithRedirect ONLY on top-level windows when popups are blocked or unsupported.
+ */
+export async function signInWithGoogleSmart(
+  loginHintEmail?: string
+): Promise<UserCredential | null> {
+  const provider = createGoogleProvider(loginHintEmail);
+  try {
+    return await signInWithPopup(auth, provider);
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    const shouldFallbackToRedirect =
+      (code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment') &&
+      !isInCrossOriginIframe();
+
+    if (shouldFallbackToRedirect) {
+      await signInWithRedirect(auth, provider);
+      return null;
+    }
+    throw err;
+  }
+}
+
+let cachedRedirectResultPromise: Promise<UserCredential | null> | null = null;
+
+/**
+ * Resolves any pending signInWithRedirect result once per page load.
+ */
+export function consumeGoogleRedirectResult(): Promise<UserCredential | null> {
+  if (!cachedRedirectResultPromise) {
+    cachedRedirectResultPromise = getRedirectResult(auth).catch((err) => {
+      cachedRedirectResultPromise = null;
+      throw err;
+    });
+  }
+  return cachedRedirectResultPromise;
+}
+
+export function mapFirebaseAuthError(err: unknown): string {
+  const code = (err as { code?: string })?.code || '';
+  const host = typeof window !== 'undefined' ? window.location.hostname : '';
+  if (code.includes('api-key-expired')) {
+    return 'انتهت صلاحية مفتاح ربط Firebase (API Key) في المشروع. يرجى تجديد المفتاح من Google Cloud Console > APIs & Services > Credentials ثم تحديثه في إعدادات التطبيق.';
+  }
+  switch (code) {
+    case 'auth/invalid-email':
+      return 'صيغة البريد الإلكتروني غير صحيحة. يرجى التحقق منها.';
+    case 'auth/user-not-found':
+      return 'لا يوجد حساب مسجل بهذا البريد الإلكتروني. يمكنك إنشاء حساب جديد.';
+    case 'auth/wrong-password':
+    case 'auth/invalid-credential':
+      return 'البريد الإلكتروني أو كلمة السر غير صحيحة. يمكنك استخدام «نسيت كلمة السر؟» لاسترجاع حسابك.';
+    case 'auth/email-already-in-use':
+      return 'هذا البريد الإلكتروني مسجل مسبقاً. يرجى تسجيل الدخول أو استرجاع كلمة السر.';
+    case 'auth/account-exists-with-different-credential':
+      return 'يوجد حساب مسجل مسبقاً بنفس البريد الإلكتروني بطريقة دخول أخرى (البريد وكلمة السر). يرجى تسجيل الدخول بالبريد وكلمة السر.';
+    case 'auth/weak-password':
+      return 'كلمة السر ضعيفة — يجب أن تتكون من 6 أحرف أو أرقام على الأقل.';
+    case 'auth/too-many-requests':
+      return 'تم إجراء محاولات كثيرة متتالية. يرجى الانتظار قليلاً ثم المحاولة مرة أخرى.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'تم إغلاق نافذة تسجيل الدخول بجوجل قبل إتمام العملية. اضغط مرة أخرى لإكمال الدخول.';
+    case 'auth/popup-blocked':
+      return 'المتصفح حظر نافذة تسجيل الدخول المنبثقة. يرجى السماح بالنوافذ المنبثقة لهذا الموقع أو فتحه في متصفح Chrome/Safari والمحاولة مجدداً.';
+    case 'auth/unauthorized-domain':
+      return host
+        ? `هذا النطاق (${host}) غير مُضاف بعد ضمن النطاقات المصرح بها (Authorized domains) في Firebase Authentication. يرجى إضافته من لوحة Firebase Console > Authentication > Settings > Authorized domains.`
+        : 'هذا النطاق غير مصرح به في إعدادات Firebase Authentication (Authorized domains).';
+    case 'auth/operation-not-allowed':
+      return 'مزود تسجيل الدخول غير مفعّل في إعدادات Firebase Authentication. يرجى تفعيله من لوحة Firebase Console.';
+    case 'auth/operation-not-supported-in-this-environment':
+    case 'auth/web-storage-unsupported':
+      return 'المتصفح الحالي يقيّد التخزين المؤقت أو النوافذ المنبثقة (مثل وضع التصفح الخفي أو متصفح داخلي). يرجى الفتح في متصفح Chrome أو Safari وتفعيل ملفات تعريف الارتباط.';
+    case 'auth/user-disabled':
+      return 'تم تعطيل هذا الحساب. يرجى التواصل مع إدارة منصة سند.';
+    case 'auth/invalid-phone-number':
+      return 'رقم الهاتف غير صحيح. يرجى إدخاله بصيغة صحيحة مثل 010xxxxxxxx أو +2010xxxxxxxx.';
+    case 'auth/invalid-verification-code':
+      return 'كود التحقق غير صحيح. يرجى مراجعة الرسالة النصية وإعادة المحاولة.';
+    case 'auth/code-expired':
+      return 'انتهت صلاحية كود التحقق. يرجى طلب إرسال رسالة جديدة.';
+    case 'auth/missing-phone-number':
+      return 'يرجى إدخال رقم الهاتف أولاً.';
+    case 'auth/quota-exceeded':
+      return 'تم الوصول للحد اليومي لرسائل التحقق SMS. يرجى استخدام الاسترجاع بالبريد الإلكتروني أو المحاولة لاحقاً.';
+    case 'auth/captcha-check-failed':
+      return 'تعذر التحقق الأمني (reCAPTCHA). يرجى إعادة المحاولة.';
+    case 'auth/network-request-failed':
+      return 'تعذر الاتصال بالإنترنت. يرجى التحقق من الشبكة والمحاولة مرة أخرى.';
+    case 'auth/internal-error':
+      return 'حدث خطأ داخلي مؤقت أثناء الاتصال بخدمة جوجل. يرجى إعادة المحاولة أو فتح التطبيق في متصفح خارجي.';
+    default:
+      return code
+        ? `تعذر إتمام تسجيل الدخول حالياً (${code}). يرجى المحاولة مرة أخرى.`
+        : 'تعذر إتمام العملية حالياً. يرجى التحقق من البيانات والمحاولة مرة أخرى.';
+  }
+}
 
 export enum OperationType {
   CREATE = 'create',

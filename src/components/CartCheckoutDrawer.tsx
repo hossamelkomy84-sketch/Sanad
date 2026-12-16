@@ -47,6 +47,7 @@ import {
   Product,
   PromoCode,
   PublicPartner,
+  QrCreditPayment,
   RecurringShoppingList,
   RecurringShoppingListItem,
   RestaurantProfile,
@@ -110,6 +111,7 @@ interface CartCheckoutDrawerProps {
   userUid: string | null;
   userProfile: UserProfile | null;
   customerOrders?: Order[];
+  customerQrPayments?: QrCreditPayment[];
   employeeVerification?: EmployeeVerification | null;
   isVerifiedEmployee: boolean;
   employeeVerificationStatus: EmployeeVerificationStatus | null;
@@ -199,6 +201,7 @@ export function CartCheckoutDrawer({
   userUid,
   userProfile,
   customerOrders = [],
+  customerQrPayments = [],
   employeeVerification = null,
   isVerifiedEmployee,
   employeeVerificationStatus,
@@ -372,7 +375,11 @@ export function CartCheckoutDrawer({
     companyLimitEgp,
     userProfile
   );
-  const creditSummary = calculateRevolvingCreditSummary(customerOrders, resolvedLimit.totalLimit);
+  const creditSummary = calculateRevolvingCreditSummary(
+    customerOrders,
+    resolvedLimit.totalLimit,
+    customerQrPayments
+  );
   const accountStatus = userProfile?.accountStatus ?? 'active';
   const isAccountSuspended =
     accountStatus === 'suspended' || accountStatus === 'pending_owner_confirmation';

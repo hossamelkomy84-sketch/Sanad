@@ -5918,5 +5918,134 @@ export const PHARMACY_PRESCRIPTION_STATUS_META: Record<
   },
 };
 
+export type QrCreditPaymentStatus =
+  | 'pending'
+  | 'redeemed'
+  | 'invoice_submitted'
+  | 'approved'
+  | 'paid_out'
+  | 'invoice_rejected'
+  | 'cancelled';
+
+export type QrPayoutChannel =
+  | 'vodafone_cash'
+  | 'instapay'
+  | 'orange_cash'
+  | 'etisalat_cash'
+  | 'we_pay'
+  | 'bank_transfer';
+
+export const QR_PAYOUT_CHANNEL_LABELS: Record<QrPayoutChannel, string> = {
+  vodafone_cash: 'فودافون كاش',
+  instapay: 'إنستا باي (InstaPay)',
+  orange_cash: 'أورنج كاش',
+  etisalat_cash: 'اتصالات كاش',
+  we_pay: 'WE Pay',
+  bank_transfer: 'تحويل بنكي',
+};
+
+export interface QrCreditPayment {
+  id: string;
+  voucherCode: string;
+  customerId: string;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  companyName: string;
+  amount: number;
+  paymentMethod: 'salary' | 'installment3';
+  monthlyInstallment: number;
+  targetMerchantId: string;
+  targetShopName: string;
+  customerNote: string;
+  expiresAtMs: number;
+  status: QrCreditPaymentStatus;
+  merchantId: string;
+  merchantShopName: string;
+  merchantOwnerName: string;
+  merchantPhone: string;
+  merchantEmail: string;
+  redeemedByUid: string;
+  redeemedAt?: unknown;
+  invoiceNumber: string;
+  invoiceImageUrl: string;
+  merchantPayoutChannel: QrPayoutChannel | '';
+  merchantPayoutAccount: string;
+  merchantPayoutAccountName: string;
+  merchantNote: string;
+  invoiceSubmittedAt?: unknown;
+  reviewedByUid: string;
+  reviewedByName: string;
+  supervisorReviewNote: string;
+  reviewedAt?: unknown;
+  payoutChannel: QrPayoutChannel | '';
+  payoutReference: string;
+  payoutReceiptUrl: string;
+  payoutNote: string;
+  paidOutByUid: string;
+  paidOutByName: string;
+  paidOutAt?: unknown;
+  paidInstallments?: number[];
+  lastPaymentRecordedBy?: string;
+  lastPaymentRecordedAt?: unknown;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export const QR_CREDIT_STATUS_META: Record<
+  QrCreditPaymentStatus,
+  { labelAr: string; shortDescAr: string; bgClass: string; textClass: string; stepIndex: number }
+> = {
+  pending: {
+    labelAr: 'كود جاهز للمسح',
+    shortDescAr: 'بانتظار قيام صاحب المحل بمسح كود QR لخصم المبلغ من حدك الائتماني',
+    bgClass: 'bg-amber-50 border-amber-200',
+    textClass: 'text-amber-800',
+    stepIndex: 0,
+  },
+  redeemed: {
+    labelAr: 'تم الخصم — بانتظار رفع الفاتورة',
+    shortDescAr: 'تم خصم المبلغ من الحد الائتماني للعميل وبانتظار رفع التاجر لصورة الفاتورة للمشرف',
+    bgClass: 'bg-sky-50 border-sky-200',
+    textClass: 'text-sky-800',
+    stepIndex: 1,
+  },
+  invoice_submitted: {
+    labelAr: 'تم رفع الفاتورة — قيد مراجعة المشرف',
+    shortDescAr: 'رفع التاجر الفاتورة وجارٍ مطابقتها واعتمادها من مشرف المتجر للصرف',
+    bgClass: 'bg-indigo-50 border-indigo-200',
+    textClass: 'text-indigo-800',
+    stepIndex: 2,
+  },
+  invoice_rejected: {
+    labelAr: 'الفاتورة مرفوضة — مطلوب إعادة الرفع',
+    shortDescAr: 'طلب المشرف مراجعة أو إعادة تصوير الفاتورة قبل صرف المستحقات',
+    bgClass: 'bg-rose-50 border-rose-200',
+    textClass: 'text-rose-800',
+    stepIndex: 1,
+  },
+  approved: {
+    labelAr: 'معتمدة — جارٍ التحويل للتاجر',
+    shortDescAr: 'اعتمد مشرف المتجر الفاتورة والمبلغ جاهز للتحويل عبر فودافون كاش أو إنستاباي',
+    bgClass: 'bg-teal-50 border-teal-200',
+    textClass: 'text-teal-800',
+    stepIndex: 3,
+  },
+  paid_out: {
+    labelAr: 'تم صرف المستحقات للتاجر ✓',
+    shortDescAr: 'تم تحويل مبلغ الفاتورة للتاجر وإرفاق إيصال التحويل بنجاح',
+    bgClass: 'bg-emerald-50 border-emerald-300',
+    textClass: 'text-emerald-900',
+    stepIndex: 4,
+  },
+  cancelled: {
+    labelAr: 'ملغاة',
+    shortDescAr: 'تم إلغاء الكود أو العملية بدون خصم على العميل',
+    bgClass: 'bg-slate-100 border-slate-200',
+    textClass: 'text-slate-600',
+    stepIndex: -1,
+  },
+};
+
 
 

@@ -49,6 +49,7 @@ import {
   Package,
   Phone,
   Plus,
+  QrCode,
   RefreshCw,
   RotateCcw,
   Scale,
@@ -83,6 +84,7 @@ import {
 } from './supervisor/SupervisorTransferReviewPanel';
 import { SupervisorShippingFeeBar } from './supervisor/SupervisorShippingFeeBar';
 import { MobileAccessoriesSupervisorPanel } from './supervisor/MobileAccessoriesSupervisorPanel';
+import { SupervisorQrSettlementsPanel } from './SupervisorQrSettlementsPanel';
 import { logAdminAction } from '../utils/adminAuditLog';
 import { StaffOperationsHubPanel } from './StaffOperationsHubPanel';
 import { StaffShiftStatusBar } from './StaffShiftStatusBar';
@@ -228,6 +230,7 @@ export type SupervisorTab =
   | 'gameya'
   | 'payroll'
   | 'settlements'
+  | 'qr_settlements'
   | 'support'
   | 'promotions';
 
@@ -382,7 +385,7 @@ export function SupervisorDashboard({
     if (canRoadside) list.push('sanad_roadside');
     if (canCraftsman) list.push('sanad_craftsman');
     if (canHomeCare) list.push('home_care_pricing');
-    if (canStoreOps) list.push('returns', 'pharmacy_prescriptions');
+    if (canStoreOps) list.push('returns', 'pharmacy_prescriptions', 'qr_settlements');
     if (canUsersHr) list.push('verifications');
     if (canGameya) list.push('gameya');
     if (canUsersHr) list.push('payroll');
@@ -1940,6 +1943,7 @@ export function SupervisorDashboard({
     gameya: `سند جمعية والربط (${gameyaSubscriptions.length})`,
     payroll: 'كشوفات المرتبات (HR)',
     settlements: 'حسابات التجار والمطاعم',
+    qr_settlements: 'تسويات فواتير QR والمحلات',
     support: `رسائل العملاء (${threads.length})`,
     promotions: `التنبيهات والعروض (${promotions.length})`,
   };
@@ -2094,6 +2098,14 @@ export function SupervisorDashboard({
               : `${pharmacyPrescriptions.length} روشتة`,
           urgentCount: pendingPrescriptionsCount,
           onClick: () => openSupervisorTab('pharmacy_prescriptions'),
+        },
+        {
+          id: 'qr_settlements',
+          title: 'تسويات فواتير QR والمحلات',
+          description: 'مراجعة فواتير الشراء بالحد الائتماني عبر QR وتحويل المستحقات (فودافون كاش / إنستاباي)',
+          icon: <QrCode className="w-4.5 h-4.5" />,
+          active: activeTab === 'qr_settlements',
+          onClick: () => openSupervisorTab('qr_settlements'),
         }
       );
     }
@@ -4067,6 +4079,15 @@ export function SupervisorDashboard({
           orders={orders}
           merchants={merchants}
           products={products}
+        />
+      )}
+
+      {/* TAB: QR CREDIT INVOICES REVIEW & MERCHANT PAYOUTS */}
+      {(canStoreOps || isSiteOwner) && activeTab === 'qr_settlements' && (
+        <SupervisorQrSettlementsPanel
+          userUid={userUid}
+          userDisplayName={userDisplayName}
+          canManagePayouts={canStoreOps || isSiteOwner}
         />
       )}
 

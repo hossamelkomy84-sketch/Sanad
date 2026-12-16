@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   CreditCard,
   Download,
+  QrCode,
   Receipt,
   RefreshCw,
   Wallet,
@@ -17,6 +18,7 @@ import {
   DEFAULT_MONTHLY_CREDIT_LIMIT_EGP,
   EmployeeVerification,
   Order,
+  QrCreditPayment,
   UserProfile,
 } from '../types';
 import {
@@ -35,9 +37,11 @@ interface EmployeeCreditStatementProps {
   companyName: string;
   customerName: string;
   orders: Order[];
+  qrPayments?: QrCreditPayment[];
   employeeVerification?: EmployeeVerification | null;
   userProfile?: UserProfile | null;
   onGoToTrackOrders?: () => void;
+  onOpenQrPay?: () => void;
 }
 
 function getMonthKey(date: Date): string {
@@ -67,9 +71,11 @@ export function EmployeeCreditStatement({
   companyName,
   customerName,
   orders,
+  qrPayments = [],
   employeeVerification = null,
   userProfile = null,
   onGoToTrackOrders,
+  onOpenQrPay,
 }: EmployeeCreditStatementProps) {
   const [companyLimitEgp, setCompanyLimitEgp] = useState<number>(DEFAULT_MONTHLY_CREDIT_LIMIT_EGP);
   const [loadingLimit, setLoadingLimit] = useState(false);
@@ -120,7 +126,7 @@ export function EmployeeCreditStatement({
     const nextPaydayDate = new Date(now.getFullYear(), now.getMonth() + 1, 1);
     const nextPaydayKey = getMonthKey(nextPaydayDate);
 
-    const credit = calculateRevolvingCreditSummary(orders, resolvedLimit.totalLimit);
+    const credit = calculateRevolvingCreditSummary(orders, resolvedLimit.totalLimit, qrPayments);
     const schedule = buildInstallmentSchedule(orders);
     const upcomingRows = schedule.filter((r) => r.status !== 'paid');
     const dueNextPayday = upcomingRows
@@ -170,7 +176,7 @@ export function EmployeeCreditStatement({
       schedule,
       monthGroups,
     };
-  }, [orders, resolvedLimit.totalLimit]);
+  }, [orders, qrPayments, resolvedLimit.totalLimit]);
 
   function handleExportStatementCsv() {
     const headers = [
@@ -228,6 +234,16 @@ export function EmployeeCreditStatement({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onOpenQrPay && (
+            <button
+              type="button"
+              onClick={onOpenQrPay}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-[#D81B60] hover:bg-[#B8144E] rounded-lg transition-colors whitespace-nowrap cursor-pointer shadow-xs"
+            >
+              <QrCode className="w-3.5 h-3.5" />
+              <span>الدفع في المحلات بـ QR</span>
+            </button>
+          )}
           {statement.schedule.length > 0 && (
             <button
               type="button"
