@@ -10,8 +10,19 @@ var FALLBACK_BG_PROMOS = [
     title: 'وفّر في مصروف الشهر مع عروض البقالة والمنظفات!',
     message:
       'جهّز احتياجات بيتك الآن بأفضل الأسعار في متجر سند مع إمكانية الدفع عند المرتب أو بالتقسيط على 3 شهور.',
-    category: 'groceries',
+    category: 'cooking',
     productId: '',
+    targetServicePage: '',
+  },
+  {
+    id: 'bg-srv-delivery',
+    discountLabel: 'سند وصّلي 🛵',
+    title: 'مشوارك أو طلبك في أي مكان؟ مندوب سند يوصّلهولك في دقايق!',
+    message:
+      'أوراق، مفاتيح، مشتريات خاصة أو أمانات — اطلب مندوب «سند وصّلي» المعتمد بأقل تسعيرة ومتابعة مباشرة.',
+    category: 'all',
+    productId: '',
+    targetServicePage: 'sanad_delivery',
   },
   {
     id: 'bg-restaurants',
@@ -21,24 +32,57 @@ var FALLBACK_BG_PROMOS = [
       'اطلب الآن من المطاعم والكافيهات المشاركة على سند واستمتع بتوصيل سريع وخيارات سداد مريحة.',
     category: 'restaurants_cafes',
     productId: '',
+    targetServicePage: '',
   },
   {
-    id: 'bg-offers',
-    discountLabel: 'توفير ذكي 💡',
-    title: 'تصفح أقوى عروض وخصومات سند المتجددة اليوم!',
+    id: 'bg-srv-apartments',
+    discountLabel: 'سند شقق 🏠',
+    title: 'بتدور على شقة مفروشة أو سكنية بدون سماسرة ووجع دماغ؟',
     message:
-      'عروض حصرية وخصومات يومية لموظفي الشركات المتعاقدة — افتح تطبيق سند الآن واغتنم أفضل الأسعار.',
+      'تصفح شقق سند الموثّقة بالصور والأسعار الشفافة أو سجّل مواصفاتك في «مطلوب للإيجار» والملاك يتواصلوا معاك مباشرة.',
     category: 'all',
     productId: '',
+    targetServicePage: 'sanad_apartments',
   },
   {
-    id: 'bg-detergents',
-    discountLabel: 'عروض التنظيف 🧼',
-    title: 'مستلزمات البيت والمنظفات بأسعار الجملة للموظفين!',
+    id: 'bg-srv-home-care',
+    discountLabel: 'علاج منزلي 🩺',
+    title: 'رعاية طبية وتمريض منزلي محترف لحد باب بيتك بكل أمان وخصوصية!',
     message:
-      'جدّد مخزون بيتك من المساحيق والمنظفات والورقيات بضغطة زر — وخلّي الباقي على مناديب سند.',
-    category: 'detergents',
+      'حقن، محاليل، غيار جروح ومتابعة كبار السن مع طاقم طبي معتمد من سند — احجز الآن بأسرع استجابة.',
+    category: 'all',
     productId: '',
+    targetServicePage: 'sanad_home_care',
+  },
+  {
+    id: 'bg-srv-laundry',
+    discountLabel: 'دراي كلين وسجاد ✨',
+    title: 'سجادك وهدومك يرجعوا جداد بدون ما تتحرك من مكانك!',
+    message:
+      'مندوب سند يستلم السجاد والملابس من باب بيتك لأفضل المغاسل المعتمدة ويرجعهم مغسولين ومعطّرين بأعلى جودة.',
+    category: 'all',
+    productId: '',
+    targetServicePage: 'sanad_laundry',
+  },
+  {
+    id: 'bg-srv-craftsman',
+    discountLabel: 'سند صنايعي 🔧',
+    title: 'عطل مفاجئ في السباكة أو الكهرباء أو التكييف؟ صنايعي سند في الطريق!',
+    message:
+      'فنيين معتمدين للسباكة والكهرباء والتكييف والنجارة بتسعيرة عادلة وضمان جودة من منصة سند.',
+    category: 'all',
+    productId: '',
+    targetServicePage: 'sanad_craftsman',
+  },
+  {
+    id: 'bg-srv-qr',
+    discountLabel: 'اشترِ بالـ QR 💳',
+    title: 'اشترِ من المحلات المتعاقدة بالمسح السريع وادفع عند المرتب أو بالتقسيط!',
+    message:
+      'امسح كود الـ QR عند الكاشير من رصيد سند وخلّص مشترياتك في ثوانٍ بدون كاش وبأريح نظام سداد للموظفين.',
+    category: 'all',
+    productId: '',
+    targetServicePage: 'qr_credit_pay',
   },
 ];
 
@@ -141,8 +185,10 @@ function runDueBackgroundNotifications() {
       var idx = typeof state.rotationIndex === 'number' ? state.rotationIndex : 0;
       var picked = pool[idx % pool.length] || FALLBACK_BG_PROMOS[0];
       var promoId = 'auto-6h-bg-' + now + '-' + idx;
-      var targetUrl =
-        picked.category && picked.category !== 'all'
+      var servicePage = picked.targetServicePage || '';
+      var targetUrl = servicePage
+        ? '/#/' + servicePage
+        : picked.category && picked.category !== 'all'
           ? '/#/category/' + picked.category
           : '/#/offers';
 
@@ -150,13 +196,18 @@ function runDueBackgroundNotifications() {
         showExternalSwNotification(
           'سند · ' + (picked.discountLabel || 'عرض سند') + ' — ' + picked.title,
           {
-            body: picked.message || 'تصفح أحدث عروض وخصومات متجر سند الآن!',
+            body: picked.message || 'تصفح أحدث عروض وخدمات سند الآن!',
             tag: 'sanad-bg-offer-' + idx,
+            actions: [
+              { action: 'open', title: servicePage ? 'استكشف الخدمة' : 'تصفح العرض' },
+              { action: 'dismiss', title: 'إغلاق' },
+            ],
             data: {
               notificationType: 'promo',
               promoId: promoId,
               category: picked.category || 'all',
               productId: picked.productId || '',
+              targetServicePage: servicePage,
               url: targetUrl,
             },
           }
@@ -180,6 +231,7 @@ function runDueBackgroundNotifications() {
             message: picked.message,
             category: picked.category || 'all',
             productId: picked.productId || '',
+            targetServicePage: servicePage,
           },
         })
       );
@@ -337,6 +389,7 @@ self.addEventListener('notificationclick', function (event) {
               promoId: data.promoId || '',
               category: data.category || 'all',
               productId: data.productId || '',
+              targetServicePage: data.targetServicePage || '',
               orderId: data.orderId || '',
               orderNumber: data.orderNumber || '',
               bookingId: data.bookingId || '',

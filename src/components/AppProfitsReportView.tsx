@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { collection, onSnapshot } from 'firebase/firestore';
+import { collection, limit, onSnapshot, query } from 'firebase/firestore';
 import { SimpleBarChart } from './SimpleBarChart';
 import {
   ArrowRight,
@@ -40,6 +40,7 @@ import {
   Order,
   OrderItem,
   Product,
+  QrCreditPayment,
   ROADSIDE_APP_FEE_PERCENT,
   ROADSIDE_SERVICE_META,
   ROADSIDE_STATUS_META,
@@ -52,6 +53,7 @@ import {
   formatEGP,
   MERCHANT_APP_PROFIT_PERCENT,
 } from '../utils/pricing';
+import { computeQrCommissionBreakdown, getQrMonthKey } from '../utils/qrCreditHelpers';
 
 interface AppProfitsReportViewProps {
   onBackToOwner: () => void;
@@ -210,6 +212,7 @@ export function AppProfitsReportView({ onBackToOwner }: AppProfitsReportViewProp
   const [craftsmanRequests, setCraftsmanRequests] = useState<CraftsmanRequest[]>([]);
   const [waterTankerRequests, setWaterTankerRequests] = useState<WaterTankerRequest[]>([]);
   const [carSaleListings, setCarSaleListings] = useState<CarSaleListing[]>([]);
+  const [qrCreditPayments, setQrCreditPayments] = useState<QrCreditPayment[]>([]);
   const [loading, setLoading] = useState(true);
 
   const currentMonthKey = useMemo(() => getMonthKeyFromDate(new Date()), []);
@@ -366,6 +369,18 @@ export function AppProfitsReportView({ onBackToOwner }: AppProfitsReportViewProp
       (err) => handleFirestoreError(err, OperationType.LIST, 'carSaleListings')
     );
 
+    const unsubQrPayments = onSnapshot(
+      query(collection(db, 'qrCreditPayments'), limit(300)),
+      (snap) => {
+        const list: QrCreditPayment[] = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<QrCreditPayment, 'id'>),
+        }));
+        setQrCreditPayments(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'qrCreditPayments')
+    );
+
     return () => {
       unsubOrders();
       unsubProducts();
@@ -376,6 +391,7 @@ export function AppProfitsReportView({ onBackToOwner }: AppProfitsReportViewProp
       unsubCraftsman();
       unsubWaterTankers();
       unsubCarSales();
+      unsubQrPayments();
     };
   }, []);
 
@@ -552,6 +568,42 @@ export function AppProfitsReportView({ onBackToOwner }: AppProfitsReportViewProp
       completedAppFee: sum(filtered),
     };
   }, [carSaleListings, selectedMonth, statusScope]);
+
+  const qrCreditFeeSummary = useMemo(() => {
+    const merchPct = new Map<string, number>();
+    for (const m of merchants) {
+      if (typeof m.qrCommissionPercent === 'number' && Number.isFinite(m.qrCommissionPercent)) {
+        merchPct.set(m.id, m.qrCommissionPercent);
+      }
+    }
+    const filtered = qrCreditPayments.filter((q) => {
+      if (q.status === 'pending' || q.status === 'cancelled') return false;
+      if (statusScope === 'delivered' && q.status !== 'paid_out') return false;
+      if (selectedMonth !== 'all') {
+        const mk = getQrMonthKey(q.redeemedAt || q.createdAt);
+        if (mk !== selectedMonth) return false;
+      }
+      return true;
+    });
+    let appFeeTotal = 0;
+    let completedAppFee = 0;
+    for (const q of filtered) {
+      const pct =
+        typeof q.commissionPercent === 'number' && Number.isFinite(q.commissionPercent)
+          ? q.commissionPercent
+          : merchPct.get(q.merchantId) ?? 0;
+      const bd = computeQrCommissionBreakdown(q.amount, pct);
+      appFeeTotal += bd.commissionAmountEgp;
+      if (q.status === 'paid_out') {
+        completedAppFee += bd.commissionAmountEgp;
+      }
+    }
+    return {
+      count: filtered.length,
+      appFeeTotal: Math.round(appFeeTotal * 100) / 100,
+      completedAppFee: Math.round(completedAppFee * 100) / 100,
+    };
+  }, [qrCreditPayments, merchants, selectedMonth, statusScope]);
 
   const productLookup = useMemo(() => {
     const map = new Map<string, Product>();
@@ -1063,6 +1115,18 @@ export function AppProfitsReportView({ onBackToOwner }: AppProfitsReportViewProp
         color: '#7C3AED',
         bgBadge: 'bg-violet-50 border-violet-200 text-violet-900',
       },
+      {
+        id: 'qr_credit_pos',
+        name: 'عمولات الدفع الائتماني بالمحلات (QR)',
+        shortName: 'مبيعات QR',
+        rateLabel: 'حسب تعاقد المحل',
+        profit: qrCreditFeeSummary.appFeeTotal,
+        completedProfit: qrCreditFeeSummary.completedAppFee,
+        count: qrCreditFeeSummary.count,
+        countLabel: 'عملية',
+        color: '#D81B60',
+        bgBadge: 'bg-rose-50 border-rose-200 text-rose-900',
+      },
     ];
 
     const grandTotalProfit =
@@ -1092,6 +1156,7 @@ export function AppProfitsReportView({ onBackToOwner }: AppProfitsReportViewProp
     craftsmanFeeSummary,
     waterTankerFeeSummary,
     carSalesFeeSummary,
+    qrCreditFeeSummary,
   ]);
 
   function handleExportUnifiedCsv() {
@@ -1237,7 +1302,7 @@ export function AppProfitsReportView({ onBackToOwner }: AppProfitsReportViewProp
                   <strong className="text-white font-mono-nums">
                     {unifiedProfits.grandTotalCount.toLocaleString('ar-EG')}
                   </strong>{' '}
-                  عملية عبر 5 خدمات
+                  عملية عبر {unifiedProfits.services.length} خدمات
                 </span>
                 {unifiedProfits.topService && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-300 font-bold">

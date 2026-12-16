@@ -183,6 +183,7 @@ import { StaffLeaveRequestModal } from './StaffLeaveRequestModal';
 import { MonthlySettlementReportModal } from './MonthlySettlementReportModal';
 import { HomeCarePricingControlPanel } from './HomeCarePricingControlPanel';
 import { SupervisorPharmacyPrescriptionsManager } from './SupervisorPharmacyPrescriptionsManager';
+import { RainAlertToggleButton } from './RainWeatherOverlay';
 import { CalendarDays, Pill } from 'lucide-react';
 import { STAFF_SHIFT_LABELS } from '../types';
 
@@ -2359,6 +2360,20 @@ export function SupervisorDashboard({
 
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
             <SupervisorSoundControlButton />
+
+            {(isSiteOwner || isGeneralSupervisor || canStoreOps) && (
+              <RainAlertToggleButton
+                actorUid={userUid}
+                actorName={supervisorProfile?.name || userDisplayName || 'المشرف'}
+                actorRole={
+                  isSiteOwner
+                    ? 'المالك'
+                    : isGeneralSupervisor
+                      ? 'المشرف العام'
+                      : 'مشرف المتجر الإلكتروني'
+                }
+              />
+            )}
 
             <button
               type="button"

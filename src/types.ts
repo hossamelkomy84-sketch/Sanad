@@ -821,6 +821,7 @@ export interface Merchant {
   busyMode?: boolean;
   busyExtraMinutes?: number;
   minOrderAmount?: number;
+  qrCommissionPercent?: number;
   status: MerchantStatus;
   catalogSubmitted: boolean;
   submittedByUid: string;
@@ -1195,6 +1196,7 @@ export interface PromotionNotification {
   discountLabel: string;
   category: CategoryId | 'all';
   productId: string;
+  targetServicePage?: string;
   active: boolean;
   createdBy: string;
   createdAt?: unknown;
@@ -5299,7 +5301,9 @@ export type SanadNotificationTargetPage =
   | 'supervisor'
   | 'careers'
   | 'owner'
-  | 'track';
+  | 'track'
+  | 'qr_credit_pay'
+  | 'merchant';
 
 export interface SanadNotification {
   id: string;
@@ -5982,6 +5986,9 @@ export interface QrCreditPayment {
   payoutReference: string;
   payoutReceiptUrl: string;
   payoutNote: string;
+  commissionPercent?: number;
+  commissionAmountEgp?: number;
+  merchantNetPayoutEgp?: number;
   paidOutByUid: string;
   paidOutByName: string;
   paidOutAt?: unknown;

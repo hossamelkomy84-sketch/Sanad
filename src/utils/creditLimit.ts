@@ -287,7 +287,7 @@ export function calculateRevolvingCreditSummary(
  * Computes the next strictly-valid `paidInstallments` array when toggling an installment's paid state.
  */
 export function buildNextPaidInstallments(
-  order: Order,
+  order: Pick<Order, 'paymentMethod' | 'paidInstallments'>,
   installmentNumber: 1 | 2 | 3,
   markPaid: boolean
 ): number[] {

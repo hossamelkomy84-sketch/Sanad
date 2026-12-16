@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
-import { Megaphone, Trash2 } from 'lucide-react';
+import { Megaphone, Sparkles, Trash2 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { DEFAULT_PROMOTIONS } from '../../data/brandingData';
 import {
@@ -10,6 +10,10 @@ import {
   PromotionNotification,
   StoreCategory,
 } from '../../types';
+import {
+  getServiceMarketingMeta,
+  SERVICE_MARKETING_TEMPLATES,
+} from '../../utils/autoPromoScheduler';
 
 export interface SupervisorPromotionsTabProps {
   promotions: PromotionNotification[];
@@ -29,8 +33,20 @@ export function SupervisorPromotionsTab({
   const [promoDiscountLabel, setPromoDiscountLabel] = useState('خصم خاص');
   const [promoCategory, setPromoCategory] = useState<CategoryId | 'all'>('all');
   const [promoProductId, setPromoProductId] = useState('');
+  const [promoServicePage, setPromoServicePage] = useState('');
   const [savingPromo, setSavingPromo] = useState(false);
   const [seedingPromos, setSeedingPromos] = useState(false);
+
+  function applyServiceTemplate(servicePage: string) {
+    const tpl = getServiceMarketingMeta(servicePage);
+    if (!tpl) return;
+    setPromoTitle(tpl.title);
+    setPromoMessage(tpl.message);
+    setPromoDiscountLabel(tpl.discountLabel);
+    setPromoCategory('all');
+    setPromoProductId('');
+    setPromoServicePage(tpl.targetServicePage);
+  }
 
   async function handleAddPromotion(e: React.FormEvent) {
     e.preventDefault();
@@ -47,7 +63,8 @@ export function SupervisorPromotionsTab({
         message: message.slice(0, 300),
         discountLabel: discountLabel.slice(0, 40),
         category: promoCategory,
-        productId: promoProductId,
+        productId: promoServicePage ? '' : promoProductId,
+        targetServicePage: promoServicePage,
         active: true,
         createdBy: userUid,
         createdAt: serverTimestamp(),
@@ -58,6 +75,7 @@ export function SupervisorPromotionsTab({
       setPromoDiscountLabel('خصم خاص');
       setPromoCategory('all');
       setPromoProductId('');
+      setPromoServicePage('');
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `promotions/${promoId}`);
     } finally {
@@ -75,6 +93,7 @@ export function SupervisorPromotionsTab({
           discountLabel: item.discountLabel,
           category: item.category,
           productId: item.productId,
+          targetServicePage: item.targetServicePage || '',
           active: true,
           createdBy: userUid,
           createdAt: serverTimestamp(),
@@ -142,10 +161,33 @@ export function SupervisorPromotionsTab({
           </p>
         </div>
 
+        <div className="bg-sky-50/80 border border-sky-200 rounded-xl p-3 space-y-2">
+          <div className="text-xs font-extrabold text-[#0369A1] inline-flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>قوالب تسويقية جاهزة لخدمات سند (تعبئة فورية)</span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {SERVICE_MARKETING_TEMPLATES.slice(0, 10).map((tpl) => (
+              <button
+                key={tpl.id}
+                type="button"
+                onClick={() => applyServiceTemplate(tpl.targetServicePage)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                  promoServicePage === tpl.targetServicePage
+                    ? 'bg-[#0369A1] text-white border-[#0369A1]'
+                    : 'bg-white text-slate-700 border-sky-200 hover:border-[#0369A1] hover:text-[#0369A1]'
+                }`}
+              >
+                {tpl.discountLabel}
+              </button>
+            ))}
+          </div>
+        </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
           <div className="sm:col-span-2">
             <label className="block text-xs font-semibold text-slate-700 mb-1">
-              عنوان الإشعار التجاري
+              عنوان الإشعار التجاري أو الخدمة
             </label>
             <input
               type="text"
@@ -154,14 +196,14 @@ export function SupervisorPromotionsTab({
               maxLength={120}
               value={promoTitle}
               onChange={(e) => setPromoTitle(e.target.value)}
-              placeholder="مثال: عرض خاص على كرتونة تموين الشهر"
+              placeholder="مثال: عرض خاص على كرتونة تموين الشهر أو خدمة سند دراي كلين"
               className="w-full text-xs px-3 py-2.5 bg-[#F8F9FA] border border-slate-200 rounded-lg focus:outline-none focus:border-[#C86D24]"
             />
           </div>
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">
-              وسم الخصم / العرض
+              وسم الخصم / الخدمة
             </label>
             <input
               type="text"
@@ -170,7 +212,44 @@ export function SupervisorPromotionsTab({
               maxLength={40}
               value={promoDiscountLabel}
               onChange={(e) => setPromoDiscountLabel(e.target.value)}
-              placeholder="خصم 15% / توفير فوري"
+              placeholder="خصم 15% / سند وصّلي"
+              className="w-full text-xs px-3 py-2.5 bg-[#F8F9FA] border border-slate-200 rounded-lg focus:outline-none focus:border-[#C86D24]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              ربط بخدمة من خدمات سند
+            </label>
+            <select
+              value={promoServicePage}
+              onChange={(e) => {
+                setPromoServicePage(e.target.value);
+                if (e.target.value) setPromoProductId('');
+              }}
+              className="w-full text-xs px-3 py-2.5 bg-[#F8F9FA] border border-slate-200 rounded-lg focus:outline-none focus:border-[#0369A1]"
+            >
+              <option value="">عرض متجر / منتجات</option>
+              {SERVICE_MARKETING_TEMPLATES.map((tpl) => (
+                <option key={tpl.targetServicePage} value={tpl.targetServicePage}>
+                  {tpl.serviceNameAr}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="sm:col-span-2 lg:col-span-2">
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              تفاصيل العرض أو الرسالة التسويقية
+            </label>
+            <input
+              type="text"
+              required
+              minLength={5}
+              maxLength={300}
+              value={promoMessage}
+              onChange={(e) => setPromoMessage(e.target.value)}
+              placeholder="اكتب تفاصيل العرض أو الخدمة التسويقية ومزاياها للعميل..."
               className="w-full text-xs px-3 py-2.5 bg-[#F8F9FA] border border-slate-200 rounded-lg focus:outline-none focus:border-[#C86D24]"
             />
           </div>
@@ -181,8 +260,9 @@ export function SupervisorPromotionsTab({
             </label>
             <select
               value={promoCategory}
+              disabled={Boolean(promoServicePage)}
               onChange={(e) => setPromoCategory(e.target.value as CategoryId | 'all')}
-              className="w-full text-xs px-3 py-2.5 bg-[#F8F9FA] border border-slate-200 rounded-lg focus:outline-none focus:border-[#C86D24]"
+              className="w-full text-xs px-3 py-2.5 bg-[#F8F9FA] border border-slate-200 rounded-lg focus:outline-none focus:border-[#C86D24] disabled:opacity-50"
             >
               <option value="all">جميع الأقسام والعروض</option>
               {categories.map((c) => (
@@ -193,30 +273,15 @@ export function SupervisorPromotionsTab({
             </select>
           </div>
 
-          <div className="sm:col-span-2 lg:col-span-2">
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              تفاصيل العرض والخصم
-            </label>
-            <input
-              type="text"
-              required
-              minLength={5}
-              maxLength={300}
-              value={promoMessage}
-              onChange={(e) => setPromoMessage(e.target.value)}
-              placeholder="اكتب تفاصيل العرض ومدته وخيارات السداد المتاحة..."
-              className="w-full text-xs px-3 py-2.5 bg-[#F8F9FA] border border-slate-200 rounded-lg focus:outline-none focus:border-[#C86D24]"
-            />
-          </div>
-
-          <div className="sm:col-span-2 lg:col-span-2">
+          <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">
               ربط بمنتج محدد (اختياري)
             </label>
             <select
               value={promoProductId}
+              disabled={Boolean(promoServicePage)}
               onChange={(e) => setPromoProductId(e.target.value)}
-              className="w-full text-xs px-3 py-2.5 bg-[#F8F9FA] border border-slate-200 rounded-lg focus:outline-none focus:border-[#C86D24]"
+              className="w-full text-xs px-3 py-2.5 bg-[#F8F9FA] border border-slate-200 rounded-lg focus:outline-none focus:border-[#C86D24] disabled:opacity-50"
             >
               <option value="">بدون منتج محدد (الانتقال للقسم)</option>
               {products.map((p) => (
@@ -257,7 +322,11 @@ export function SupervisorPromotionsTab({
                   <span className="font-bold text-[#C86D24]">{promo.discountLabel}</span>
                   <span className="text-slate-300">·</span>
                   <span className="text-slate-500">
-                    {promo.category === 'all' ? 'جميع الأقسام' : getCategoryName(promo.category)}
+                    {promo.targetServicePage
+                      ? getServiceMarketingMeta(promo.targetServicePage)?.serviceNameAr || 'خدمات سند'
+                      : promo.category === 'all'
+                        ? 'جميع الأقسام'
+                        : getCategoryName(promo.category)}
                   </span>
                   <span className="text-slate-300">·</span>
                   <span

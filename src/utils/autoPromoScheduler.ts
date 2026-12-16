@@ -13,6 +13,224 @@ export interface AutoPromoState {
   history: PromotionNotification[];
 }
 
+export interface ServiceMarketingTemplate {
+  id: string;
+  targetServicePage: string;
+  serviceNameAr: string;
+  ctaLabel: string;
+  discountLabel: string;
+  title: string;
+  message: string;
+}
+
+/**
+ * Curated high-converting Arabic marketing notifications showcasing every active Sanad service.
+ * Used across the 6-hour auto-notifier, top ticker, mobile push alerts, and admin quick templates.
+ */
+export const SERVICE_MARKETING_TEMPLATES: ServiceMarketingTemplate[] = [
+  {
+    id: 'srv_promo_delivery',
+    targetServicePage: 'sanad_delivery',
+    serviceNameAr: 'سند وصّلي (المشاوير والطلبات)',
+    ctaLabel: 'اطلب مندوبك الآن',
+    discountLabel: 'سند وصّلي 🛵',
+    title: 'مشوارك أو طلبك في أي مكان؟ خلّي مندوب سند يوصّلهولك في دقايق!',
+    message:
+      'أوراق، مفاتيح، مشتريات خاصة أو أمانات — اطلب مندوب «سند وصّلي» المعتمد بأقل تسعيرة وبمتابعة مباشرة لحد باب بيتك أو شغلك.',
+  },
+  {
+    id: 'srv_promo_apartments',
+    targetServicePage: 'sanad_apartments',
+    serviceNameAr: 'سند شقق (إيجار وتمليك)',
+    ctaLabel: 'تصفح الشقق المتاحة',
+    discountLabel: 'سند شقق 🏠',
+    title: 'بتدور على شقة مفروشة أو سكنية بدون سماسرة ووجع دماغ؟',
+    message:
+      'اكتشف شقق «سند» الموثّقة بالصور والأسعار الشفافة، أو سجّل مواصفاتك في «مطلوب للإيجار» والملاك هيتواصلوا معاك مباشرة.',
+  },
+  {
+    id: 'srv_promo_home_care',
+    targetServicePage: 'sanad_home_care',
+    serviceNameAr: 'سند علاج منزلي وتمريض',
+    ctaLabel: 'احجز جلسة منزلية',
+    discountLabel: 'علاج منزلي 🩺',
+    title: 'رعاية طبية وتمريض منزلي محترف لحد باب بيتك بكل أمان وخصوصية!',
+    message:
+      'حقن، محاليل، غيار جروح، قياس ضغط وسكر ومتابعة كبار السن على يد ممرضين وممرضات معتمدين — احجز الآن بأسرع استجابة.',
+  },
+  {
+    id: 'srv_promo_laundry',
+    targetServicePage: 'sanad_laundry',
+    serviceNameAr: 'سند دراي كلين وغسيل سجاد',
+    ctaLabel: 'احجز استلام الآن',
+    discountLabel: 'دراي كلين وسجاد ✨',
+    title: 'سجادك وهدومك يرجعوا جداد من غير ما تتحرك من مكانك!',
+    message:
+      'مندوب سند يستلم السجاد والملابس والستائر من باب بيتك لأفضل المغاسل المعتمدة، ويعودوا لك مغسولين ومعطّرين بأعلى جودة.',
+  },
+  {
+    id: 'srv_promo_cleaning',
+    targetServicePage: 'sanad_cleaning',
+    serviceNameAr: 'سند تنظيف الشقق والمكاتب',
+    ctaLabel: 'احجز فريق التنظيف',
+    discountLabel: 'سند تنظيف 🧽',
+    title: 'خلّي شقتك أو مكتبك يلمع مع فرق تنظيف سند المحترفة!',
+    message:
+      'تنظيف شامل، تنظيف ما بعد التشطيب، وتعقيم احترافي بفرق مدربة ومواد آمنة وأسعار واضحة قبل البدء — احجز موعدك بضغطة زر.',
+  },
+  {
+    id: 'srv_promo_craftsman',
+    targetServicePage: 'sanad_craftsman',
+    serviceNameAr: 'سند صنايعي (صيانة منزلية)',
+    ctaLabel: 'اطلب صنايعي معتمد',
+    discountLabel: 'سند صنايعي 🔧',
+    title: 'عطل مفاجئ في السباكة أو الكهرباء أو التكييف؟ صنايعي سند في الطريق!',
+    message:
+      'سباك، كهربائي، نجار، فني تكييف وأجهزة منزلية — فنيين معتمدين بتسعيرة عادلة وضمان جودة من منصة سند بدون أي استغلال.',
+  },
+  {
+    id: 'srv_promo_car',
+    targetServicePage: 'sanad_car',
+    serviceNameAr: 'سند كار (سفريات ومشاوير)',
+    ctaLabel: 'احجز رحلتك الآن',
+    discountLabel: 'سند كار 🚘',
+    title: 'سفريات ومشاوير بين المحافظات بسيارات حديثة وأسعار ثابتة!',
+    message:
+      'سافر براحتك مع كباتن سند المعتمدين لمشوارك أو المطار أو بين المحافظات — حجز فوري، أمان كامل، وبدون أي مفاجآت في السعر.',
+  },
+  {
+    id: 'srv_promo_clinic',
+    targetServicePage: 'sanad_clinic',
+    serviceNameAr: 'سند كلينك (عيادات وتحاليل)',
+    ctaLabel: 'احجز كشفك بخصم',
+    discountLabel: 'سند كلينك 🏥',
+    title: 'احجز كشفك الطبي والتحاليل والأشعة بخصومات حصرية لعملاء سند!',
+    message:
+      'نخبة من أفضل الأطباء والعيادات ومعامل التحاليل بانتظارك — احجز موعدك فوراً بدون انتظار طويل واستفد بمزايا التعاقد.',
+  },
+  {
+    id: 'srv_promo_roadside',
+    targetServicePage: 'sanad_roadside',
+    serviceNameAr: 'سند إنقاذ طرق وونش',
+    ctaLabel: 'اطلب إنقاذ سريع',
+    discountLabel: 'إنقاذ طرق 24/7 🚨',
+    title: 'عربيتك وقفت فجأة على الطريق؟ ونش وإنقاذ سند معاك في أي وقت!',
+    message:
+      'سحب سيارات، شحن بطارية، تغيير إطارات وإسعاف فوري على الطريق على مدار الساعة — احتفظ بخدمة سند لإنقاذ الطرق دايماً معاك.',
+  },
+  {
+    id: 'srv_promo_qr_pay',
+    targetServicePage: 'qr_credit_pay',
+    serviceNameAr: 'الدفع بالـ QR من رصيد سند',
+    ctaLabel: 'ادفع بالـ QR الآن',
+    discountLabel: 'اشترِ بالـ QR 💳',
+    title: 'اشترِ من المحلات المتعاقدة بالمسح السريع وادفع عند المرتب أو بالتقسيط!',
+    message:
+      'مع خدمة الدفع بالـ QR من رصيد سند، امسح الكود عند الكاشير وخلّص مشترياتك في ثوانٍ بدون كاش وبأريح نظام سداد للموظفين.',
+  },
+  {
+    id: 'srv_promo_moving',
+    targetServicePage: 'sanad_moving',
+    serviceNameAr: 'سند نقل عفش وأثاث',
+    ctaLabel: 'احجز نقل عفش',
+    discountLabel: 'نقل عفش آمن 🚚',
+    title: 'بتنقل شقتك الجديدة؟ انقل عفشك بالتغليف والفك والتركيب بدون خدش واحد!',
+    message:
+      'سيارات مجهزة، عمالة مدربة، وونش رفع أثاث محترف مع متابعة كاملة من سند عشان تنقل بيتك بأمان وراحة بال.',
+  },
+  {
+    id: 'srv_promo_occasions',
+    targetServicePage: 'sanad_occasions',
+    serviceNameAr: 'سند مناسبات وأفراح',
+    ctaLabel: 'جهّز مناسبتك الآن',
+    discountLabel: 'سند مناسبات 🎉',
+    title: 'عندك فرح، خطوبة أو مناسبة قريبة؟ خلّي سند يجهّزلك يومك بأعلى شياكة!',
+    message:
+      'ديكورات، تصوير، تجهيز قاعات، بوفيه وهدايا — كل تفاصيل مناسبتك في مكان واحد بأسعار تنافسية وتسهيلات مريحة في السداد.',
+  },
+  {
+    id: 'srv_promo_water',
+    targetServicePage: 'sanad_water',
+    serviceNameAr: 'سند فنطاس ومياه نقية',
+    ctaLabel: 'اطلب فنطاس مياه',
+    discountLabel: 'توريد مياه 💧',
+    title: 'محتاج فنطاس مياه نقية سريع لموقعك أو خزان بيتك؟',
+    message:
+      'اطلب الآن سيارة وفنطاس مياه عبر «سند مياه» بأقرب سائق لموقعك وبأسرع توصيل وتسعيرة واضحة ومضمونة.',
+  },
+  {
+    id: 'srv_promo_car_sales',
+    targetServicePage: 'sanad_car_sales',
+    serviceNameAr: 'سند بيع وشراء السيارات',
+    ctaLabel: 'تصفح معرض السيارات',
+    discountLabel: 'معرض سيارات 🚗',
+    title: 'عايز تشتري أو تبيع عربيتك بأمان ومعاينة موثّقة؟',
+    message:
+      'استعرض سيارات «سند» المفحوصة أو اعرض سيارتك للبيع بوساطة احترافية وشفافية كاملة بدون تعقيد.',
+  },
+  {
+    id: 'srv_promo_hub',
+    targetServicePage: 'services_hub',
+    serviceNameAr: 'مركز خدمات سند الشامل',
+    ctaLabel: 'اكتشف كل الخدمات',
+    discountLabel: 'كل خدماتك في تطبيق واحد 🌟',
+    title: 'سند مش بس متجر.. سند فيه أكتر من 15 خدمة يومية بتسهل حياتك!',
+    message:
+      'من توصيل المشاوير والشقق والعلاج المنزلي لحد الدراي كلين والتنظيف والصنايعية والسفريات — افتح مركز خدمات سند واكتشف كل اللي محتاجه.',
+  },
+];
+
+export const SERVICE_MARKETING_BY_PAGE: Record<string, ServiceMarketingTemplate> =
+  SERVICE_MARKETING_TEMPLATES.reduce<Record<string, ServiceMarketingTemplate>>((acc, item) => {
+    acc[item.targetServicePage] = item;
+    return acc;
+  }, {});
+
+export function getServiceMarketingMeta(
+  servicePage?: string | null
+): ServiceMarketingTemplate | null {
+  if (!servicePage) return null;
+  return SERVICE_MARKETING_BY_PAGE[servicePage] ?? null;
+}
+
+/**
+ * Flagship service marketing notifications shown in the top ticker and notification center
+ * alongside store product offers.
+ */
+export const DEFAULT_SERVICE_PROMOTIONS: PromotionNotification[] = [
+  SERVICE_MARKETING_TEMPLATES[0], // سند وصّلي
+  SERVICE_MARKETING_TEMPLATES[1], // سند شقق
+  SERVICE_MARKETING_TEMPLATES[2], // سند علاج منزلي
+  SERVICE_MARKETING_TEMPLATES[3], // سند دراي كلين
+  SERVICE_MARKETING_TEMPLATES[5], // سند صنايعي
+  SERVICE_MARKETING_TEMPLATES[9], // الدفع بالـ QR
+].map((tpl) => ({
+  id: tpl.id,
+  title: tpl.title,
+  message: tpl.message,
+  discountLabel: tpl.discountLabel,
+  category: 'all' as const,
+  productId: '',
+  targetServicePage: tpl.targetServicePage,
+  active: true,
+  createdBy: 'system_service',
+}));
+
+/**
+ * Compact pool of service marketing alerts for the PWA Service Worker background 6-hour rotation.
+ */
+export function buildBackgroundServicePromoPool() {
+  return SERVICE_MARKETING_TEMPLATES.slice(0, 8).map((tpl) => ({
+    id: `bg-${tpl.id}`,
+    discountLabel: tpl.discountLabel,
+    title: tpl.title,
+    message: tpl.message,
+    category: 'all',
+    productId: '',
+    targetServicePage: tpl.targetServicePage,
+  }));
+}
+
 interface EncouragingOfferTemplate {
   discountLabel: string;
   title: string;
@@ -139,14 +357,14 @@ export function formatNextAutoPromoCountdown(
   nowMs: number = Date.now()
 ): string {
   if (!state.enabled) {
-    return 'العروض التلقائية متوقفة مؤقتاً — يمكنك إعادة تفعيلها في أي وقت';
+    return 'العروض وإشعارات الخدمات التلقائية متوقفة مؤقتاً — يمكنك إعادة تفعيلها في أي وقت';
   }
   if (state.lastSentAtMs <= 0) {
-    return 'سيصلك أول عرض ترويجي تلقائي خلال لحظات ثم كل 6 ساعات';
+    return 'سيصلك أول إشعار تسويقي للعروض والخدمات خلال لحظات ثم كل 6 ساعات';
   }
   const elapsed = Math.max(0, nowMs - state.lastSentAtMs);
   if (elapsed >= AUTO_PROMO_INTERVAL_MS) {
-    return 'جاري تجهيز العرض الترويجي التلقائي الآن...';
+    return 'جاري تجهيز الإشعار الترويجي القادم الآن...';
   }
   const remainingMs = AUTO_PROMO_INTERVAL_MS - elapsed;
   const totalMinutes = Math.max(1, Math.ceil(remainingMs / (60 * 1000)));
@@ -154,18 +372,18 @@ export function formatNextAutoPromoCountdown(
   const mins = totalMinutes % 60;
 
   if (hours === 0) {
-    return `العرض الترويجي القادم تلقائياً خلال ${mins} ${mins <= 10 ? 'دقائق' : 'دقيقة'}`;
+    return `الإشعار الترويجي القادم تلقائياً خلال ${mins} ${mins <= 10 ? 'دقائق' : 'دقيقة'}`;
   }
   if (mins === 0) {
-    return `العرض الترويجي القادم تلقائياً خلال ${hours} ${hours === 1 ? 'ساعة' : hours <= 10 ? 'ساعات' : 'ساعة'}`;
+    return `الإشعار الترويجي القادم تلقائياً خلال ${hours} ${hours === 1 ? 'ساعة' : hours <= 10 ? 'ساعات' : 'ساعة'}`;
   }
-  return `العرض الترويجي القادم تلقائياً خلال ${hours} س و ${mins} د`;
+  return `الإشعار الترويجي القادم تلقائياً خلال ${hours} س و ${mins} د`;
 }
 
 /**
- * Generates an engaging, motivating promotional notification by alternating
- * between real discounted/best-seller products in the catalog, active owner offers,
- * and curated store-wide encouraging messages.
+ * Generates an engaging, motivating promotional notification by alternating seamlessly
+ * between Sanad's services (in a professional marketing voice), live discounted/best-seller
+ * products in the catalog, active owner offers, and curated store-wide offers.
  */
 export function buildNextEncouragingPromo(
   products: Product[],
@@ -181,9 +399,47 @@ export function buildNextEncouragingPromo(
   const bestSellers = products.filter((p) => p.active && p.isBestSeller);
   const spotlightPool = offerProducts.length > 0 ? offerProducts : bestSellers;
 
-  // Every 2nd cycle (even index), spotlight a real live discounted/best-selling product if available
-  if (rotationIndex % 2 === 0 && spotlightPool.length > 0) {
-    const product = spotlightPool[Math.floor(rotationIndex / 2) % spotlightPool.length];
+  // Odd cycles (1, 3, 5, 7, ...): Showcase one of Sanad's active services in a professional marketing style!
+  if (rotationIndex % 2 === 1) {
+    const serviceTpl =
+      SERVICE_MARKETING_TEMPLATES[
+        Math.floor(rotationIndex / 2) % SERVICE_MARKETING_TEMPLATES.length
+      ];
+    return {
+      id,
+      discountLabel: serviceTpl.discountLabel,
+      title: serviceTpl.title,
+      message: serviceTpl.message,
+      category: 'all',
+      productId: '',
+      targetServicePage: serviceTpl.targetServicePage,
+      active: true,
+      createdBy: 'sanad_auto_6h',
+    };
+  }
+
+  // Every 6th cycle (index % 6 === 4): Highlight an active owner-authored promotion if present
+  const activeOwnerPromos = ownerPromotions.filter(
+    (p) => p.active && !p.id.startsWith('auto-6h-') && p.createdBy !== 'system_service'
+  );
+  if (rotationIndex % 6 === 4 && activeOwnerPromos.length > 0) {
+    const picked = activeOwnerPromos[Math.floor(rotationIndex / 6) % activeOwnerPromos.length];
+    return {
+      id,
+      discountLabel: picked.discountLabel || 'عرض سند الحصري ✨',
+      title: `تذكير بعرض مميز: ${picked.title}`,
+      message: `${picked.message} — لا تفوّت الفرصة وتصفح العرض الآن!`,
+      category: picked.category || 'all',
+      productId: picked.productId || '',
+      targetServicePage: picked.targetServicePage || '',
+      active: true,
+      createdBy: 'sanad_auto_6h',
+    };
+  }
+
+  // Even cycles (0, 2, 6, 8, ...): Spotlight a real live discounted/best-selling product if available
+  if (spotlightPool.length > 0 && rotationIndex % 4 === 0) {
+    const product = spotlightPool[Math.floor(rotationIndex / 4) % spotlightPool.length];
     const hasDiscount =
       typeof product.compareAtBasePrice === 'number' &&
       product.compareAtBasePrice > product.basePrice;
@@ -212,24 +468,9 @@ export function buildNextEncouragingPromo(
     };
   }
 
-  // Every 4th cycle (index % 4 === 3), highlight an active owner-authored store promotion if present
-  const activeOwnerPromos = ownerPromotions.filter((p) => p.active && !p.id.startsWith('auto-6h-'));
-  if (rotationIndex % 4 === 3 && activeOwnerPromos.length > 0) {
-    const picked = activeOwnerPromos[Math.floor(rotationIndex / 4) % activeOwnerPromos.length];
-    return {
-      id,
-      discountLabel: picked.discountLabel || 'عرض سند الحصري ✨',
-      title: `تذكير بعرض مميز: ${picked.title}`,
-      message: `${picked.message} — لا تفوّت الفرصة وتصفح العرض الآن!`,
-      category: picked.category || 'all',
-      productId: picked.productId || '',
-      active: true,
-      createdBy: 'sanad_auto_6h',
-    };
-  }
-
-  // Otherwise rotate through warm, motivating Arabic store-wide templates
-  const template = ENCOURAGING_TEMPLATES[rotationIndex % ENCOURAGING_TEMPLATES.length];
+  // Alternate remaining even cycles with curated store-wide product category offers
+  const template =
+    ENCOURAGING_TEMPLATES[Math.floor(rotationIndex / 2) % ENCOURAGING_TEMPLATES.length];
   return {
     id,
     discountLabel: template.discountLabel,

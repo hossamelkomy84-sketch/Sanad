@@ -40,12 +40,15 @@ import {
   loadSavedCart,
   parseHashRoute,
   PAYMENT_OPTIONS,
+  PRIVILEGED_PAGES,
   setSavedEnteredSession,
   SPLASH_SEEN_SESSION_KEY,
   StoredCartEntry,
   VALID_ID_REGEX,
+  VALID_PAGES,
 } from './utils/appRouting';
 import { AppStatusBanners, GmpQuotaBanner, GuestLoginPromptModal } from './components/AppStatusBanners';
+import { RainWeatherBanner, RainWeatherOverlay } from './components/RainWeatherOverlay';
 import { calculateCartFinancials, calculateFinalUnitPrice, formatEGP } from './utils/pricing';
 import { FEATURE_FLAGS } from './utils/featureFlags';
 import {
@@ -294,7 +297,9 @@ import {
 import {
   AUTO_PROMO_FIRST_DELAY_MS,
   AutoPromoState,
+  buildBackgroundServicePromoPool,
   buildNextEncouragingPromo,
+  DEFAULT_SERVICE_PROMOTIONS,
   formatNextAutoPromoCountdown,
   isAutoPromoDue,
   loadAutoPromoState,
@@ -5426,6 +5431,7 @@ function SanadStoreApp() {
             promoId?: string;
             category?: CategoryId | 'all';
             productId?: string;
+            targetServicePage?: string;
             orderId?: string;
             orderNumber?: string;
             lastSentAtMs?: number;
@@ -5437,6 +5443,7 @@ function SanadStoreApp() {
               message: string;
               category?: CategoryId | 'all';
               productId?: string;
+              targetServicePage?: string;
             };
           }
         | undefined;
@@ -5452,6 +5459,7 @@ function SanadStoreApp() {
           message: payload.promo.message,
           category: (payload.promo.category as CategoryId | 'all') || 'all',
           productId: payload.promo.productId || '',
+          targetServicePage: payload.promo.targetServicePage || '',
           active: true,
           createdBy: 'sanad_auto_6h',
         };
@@ -5538,6 +5546,15 @@ function SanadStoreApp() {
       if (payload.promoId) {
         markPromoRead(payload.promoId);
       }
+      if (
+        payload.targetServicePage &&
+        (VALID_PAGES as readonly string[]).includes(payload.targetServicePage) &&
+        !PRIVILEGED_PAGES.has(payload.targetServicePage as ActivePage)
+      ) {
+        setActivePage(payload.targetServicePage as ActivePage);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
       setActivePage('store');
 
       // Deep-link directly to the product modal for restock alerts (or promos targeting a specific product)
@@ -5612,7 +5629,18 @@ function SanadStoreApp() {
   }, [firestorePromotions]);
 
   const activePromotions: PromotionNotification[] = useMemo(() => {
-    const merged = [...autoPromoState.history, ...basePromotions];
+    const hasServicePromo = basePromotions.some((p) => Boolean(p.targetServicePage?.trim()));
+    const enrichedBase: PromotionNotification[] = [];
+    if (hasServicePromo) {
+      enrichedBase.push(...basePromotions);
+    } else {
+      const maxLen = Math.max(basePromotions.length, DEFAULT_SERVICE_PROMOTIONS.length);
+      for (let i = 0; i < maxLen; i += 1) {
+        if (i < basePromotions.length) enrichedBase.push(basePromotions[i]);
+        if (i < DEFAULT_SERVICE_PROMOTIONS.length) enrichedBase.push(DEFAULT_SERVICE_PROMOTIONS[i]);
+      }
+    }
+    const merged = [...autoPromoState.history, ...enrichedBase];
     const seen = new Set<string>();
     return merged.filter((p) => {
       if (seen.has(p.id)) return false;
@@ -5861,27 +5889,50 @@ function SanadStoreApp() {
       syncAppIconBadge(0);
     }
 
-    const promoPool = [
-      ...basePromotions.slice(0, 4).map((p) => ({
-        id: p.id,
-        discountLabel: p.discountLabel,
-        title: p.title,
-        message: p.message,
+    const productPromosForBg = products
+      .filter((p) => p.active && (p.isOnOffer || p.isBestSeller))
+      .slice(0, 4)
+      .map((p) => ({
+        id: `bg-prod-${p.id}`,
+        discountLabel: p.isOnOffer ? 'عرض ساخن الآن 🔥' : 'الأكثر طلباً ⭐',
+        title: `لا تفوّت عرض «${p.name}»!`,
+        message: `متوفر الآن بسعر ${formatEGP(p.basePrice)} في متجر سند — اطلبه الآن مع توصيل سريع وسداد ميسّر.`,
         category: p.category || 'all',
-        productId: p.productId || '',
-      })),
-      ...products
-        .filter((p) => p.active && (p.isOnOffer || p.isBestSeller))
-        .slice(0, 4)
-        .map((p) => ({
-          id: `bg-prod-${p.id}`,
-          discountLabel: p.isOnOffer ? 'عرض ساخن الآن 🔥' : 'الأكثر طلباً ⭐',
-          title: `لا تفوّت عرض «${p.name}»!`,
-          message: `متوفر الآن بسعر ${formatEGP(p.basePrice)} في متجر سند — اطلبه الآن مع توصيل سريع وسداد ميسّر.`,
-          category: p.category || 'all',
-          productId: p.id,
-        })),
-    ];
+        productId: p.id,
+        targetServicePage: '',
+      }));
+
+    const servicePromosForBg = buildBackgroundServicePromoPool();
+    const ownerPromosForBg = basePromotions.slice(0, 4).map((p) => ({
+      id: p.id,
+      discountLabel: p.discountLabel,
+      title: p.title,
+      message: p.message,
+      category: p.category || 'all',
+      productId: p.productId || '',
+      targetServicePage: p.targetServicePage || '',
+    }));
+
+    // Interleave products, owner offers, and Sanad services 1-by-1 so background phone alerts stay varied and engaging
+    const promoPool: Array<{
+      id: string;
+      discountLabel: string;
+      title: string;
+      message: string;
+      category: string;
+      productId?: string;
+      targetServicePage?: string;
+    }> = [];
+    const maxBgLen = Math.max(
+      productPromosForBg.length,
+      servicePromosForBg.length,
+      ownerPromosForBg.length
+    );
+    for (let i = 0; i < maxBgLen; i += 1) {
+      if (i < servicePromosForBg.length) promoPool.push(servicePromosForBg[i]);
+      if (i < productPromosForBg.length) promoPool.push(productPromosForBg[i]);
+      if (i < ownerPromosForBg.length) promoPool.push(ownerPromosForBg[i]);
+    }
 
     const abandonedPayload =
       cart.length > 0 && abandonedCartMeta && abandonedCartMeta.enabled && abandonedCartMeta.lastUpdatedAtMs > 0
@@ -6038,6 +6089,8 @@ function SanadStoreApp() {
         setSupervisorInitialTab('mobile_accessories');
       } else if (tab === 'pharmacy_prescriptions') {
         setSupervisorInitialTab('pharmacy_prescriptions');
+      } else if (tab === 'qr_settlements') {
+        setSupervisorInitialTab('qr_settlements');
       }
       setActivePage('supervisor');
     } else if (notif.targetPage === 'careers') {
@@ -6049,6 +6102,8 @@ function SanadStoreApp() {
       setActivePage('owner');
     } else if (
       notif.targetPage === 'track' ||
+      notif.targetPage === 'qr_credit_pay' ||
+      notif.targetPage === 'merchant' ||
       notif.targetPage === 'sanad_car' ||
       notif.targetPage === 'sanad_roadside' ||
       notif.targetPage === 'sanad_craftsman' ||
@@ -6220,6 +6275,16 @@ function SanadStoreApp() {
 
   function handleSelectPromotion(promo: PromotionNotification) {
     markPromoRead(promo.id);
+    const servicePage = promo.targetServicePage?.trim();
+    if (
+      servicePage &&
+      (VALID_PAGES as readonly string[]).includes(servicePage) &&
+      !PRIVILEGED_PAGES.has(servicePage as ActivePage)
+    ) {
+      setActivePage(servicePage as ActivePage);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
     setActivePage('store');
     if (promo.productId) {
       const matched = products.find((p) => p.id === promo.productId);
@@ -7293,6 +7358,8 @@ function SanadStoreApp() {
             />
           </Suspense>
         )}
+        {!showSplash && !waitingForAuthRestore && <RainWeatherBanner />}
+        <RainWeatherOverlay suppressEntryModal={showSplash || waitingForAuthRestore} />
         <OfflineIndicator />
       </div>
     );
@@ -7385,6 +7452,9 @@ function SanadStoreApp() {
           </div>
         </div>
       )}
+
+      {/* Global Rain Weather Mode Banner (15–30 min delivery delay notice) */}
+      <RainWeatherBanner />
 
       {/* Guest Mode, Owner Pending Suspensions, and Restricted Account Top Notices */}
       <AppStatusBanners
@@ -12954,6 +13024,9 @@ function SanadStoreApp() {
           </div>
         </div>
       )}
+
+      {/* Global Rain Weather Falling Effect + Entry Alert Modal */}
+      <RainWeatherOverlay suppressEntryModal={showWelcomeFamilyBanner} />
 
       {/* PWA App Update Ready Banner */}
       <AppUpdateBanner />

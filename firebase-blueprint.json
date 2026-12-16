@@ -1683,6 +1683,10 @@
           "type": "number",
           "description": "Optional minimum order amount in EGP for a restaurant or cafe."
         },
+        "qrCommissionPercent": {
+          "type": "number",
+          "description": "Optional default Sanad platform commission percentage (0 to 50) applied to in-store QR credit payments for this merchant."
+        },
         "status": {
           "type": "string",
           "enum": [
@@ -10110,6 +10114,9 @@
         "paidOutByUid": { "type": "string", "maxLength": 128 },
         "paidOutByName": { "type": "string", "maxLength": 120 },
         "paidOutAt": { "type": "string", "format": "date-time" },
+        "commissionPercent": { "type": "number", "description": "Sanad platform QR commission percentage (0 to 50)." },
+        "commissionAmountEgp": { "type": "integer", "description": "Platform commission amount in EGP deducted from gross QR sale." },
+        "merchantNetPayoutEgp": { "type": "integer", "description": "Net EGP amount transferred to merchant after platform commission." },
         "paidInstallments": { "type": "array" },
         "lastPaymentRecordedBy": { "type": "string", "maxLength": 128 },
         "lastPaymentRecordedAt": { "type": "string", "format": "date-time" },
@@ -10697,7 +10704,7 @@
       "schema": {
         "$ref": "#/entities/StorePaymentAccounts"
       },
-      "description": "Public store configuration docs: payment_accounts (Site Owner only), store_shipping (Store Operations supervisor, General Supervisor, and Site Owner), and mobile_accessories_hidden (hidden seed product IDs managed by Mobile Accessories or Store Operations supervisors)."
+      "description": "Public store configuration docs: payment_accounts (Site Owner only), store_shipping (Store Operations supervisor, General Supervisor, and Site Owner), mobile_accessories_hidden (hidden seed product IDs managed by Mobile Accessories or Store Operations supervisors), and weather_rain_alert (global operational delay & celebration alert supporting 3 modes: rain 15-30m with falling rain, holiday 30-45m with Eid greeting and rising balloons, and peak_hours 30-45m, managed by Site Owner, CEO, General Supervisor, and Store Operations Supervisor)."
     },
     "/servicePayments/{paymentId}": {
       "schema": {

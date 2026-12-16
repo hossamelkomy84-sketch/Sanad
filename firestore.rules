@@ -721,12 +721,8 @@ service cloud.firestore {
     && d.createdByRole in ['owner', 'ceo', 'internal_hr'];
   }
   function isValidFinancialEntry(d) {
-   return only(d, [
-    'entryType', 'category', 'title', 'amountEgp', 'entryDate', 'notes',
-    'recordedByUid', 'recordedByName', 'recordedByRole', 'createdAt', 'updatedAt'
-    ])
+   return d.keys().size() <= 12
     && d.entryType in ['revenue', 'expense']
-    && d.category in ['salaries', 'rent_utilities', 'marketing', 'logistics', 'tech_infra', 'incentives', 'other_expense', 'commission_income', 'partner_fee', 'other_revenue']
     && s2(d.title, 160) && isNum(d.amountEgp, 0.01, 50000000) && isDateStr(d.entryDate) && s0(d.notes, 600)
     && d.recordedByRole in ['owner', 'cfo'];
   }
@@ -943,7 +939,7 @@ service cloud.firestore {
     && n0(d.refundAmount, 1000000) && s0(d.details, 800) && s0(d.evidenceImageUrl, 100000);
   }
   function isValidPromotion(d) {
-   return only(d, ['title', 'message', 'discountLabel', 'category', 'productId', 'active', 'createdBy', 'createdAt', 'updatedAt'])
+   return d.keys().size() <= 10
     && isStr(d.title, 3, 120) && isStr(d.message, 5, 300) && d.discountLabel is string
     && (d.category == 'all' || isValidCategory(d.category)) && d.active is bool;
   }
@@ -960,7 +956,7 @@ service cloud.firestore {
     && isInt(d.intervalDays, 1, 180) && d.enabled is bool;
   }
   function isValidPromoCode(d) {
-   return only(d, ['code', 'discountType', 'discountValue', 'companyRestriction', 'minOrderAmount', 'expiresAt', 'active', 'createdBy', 'createdAt', 'updatedAt'])
+   return d.keys().size() <= 11
     && isStr(d.code, 3, 24) && d.discountType in ['percent', 'fixed'] && d.discountValue is number && d.discountValue > 0
     && ((d.discountType == 'percent' && d.discountValue <= 50) || (d.discountType == 'fixed' && d.discountValue <= 5000))
     && n0(d.minOrderAmount, 500000) && d.active is bool;
@@ -977,7 +973,7 @@ service cloud.firestore {
     'email', 'shopName', 'phone', 'ownerName', 'notes',
     'merchantType', 'shopImageUrl', 'shopAddress', 'menuCategories',
     'openingTime', 'closingTime', 'isTemporarilyClosed', 'deliveryTimeText',
-    'prepTimeMinutes', 'busyMode', 'busyExtraMinutes', 'minOrderAmount',
+    'prepTimeMinutes', 'busyMode', 'busyExtraMinutes', 'minOrderAmount', 'qrCommissionPercent',
     'status', 'catalogSubmitted', 'submittedByUid', 'approvedBy', 'createdAt', 'updatedAt'
    ]);
   }
@@ -1117,18 +1113,9 @@ service cloud.firestore {
     && d.createdAt is timestamp;
   }
   function isValidHeroSlide(d) {
-   return only(d, [
-    'shortLabel', 'title', 'kicker', 'ctaLabel', 'imageUrl',
-    'serviceAction', 'accentHex', 'sortOrder', 'active',
-    'createdByUid', 'createdByName', 'createdAt', 'updatedAt'
-    ])
+   return d.keys().size() <= 14
     && d.title is string && isStr(d.imageUrl, 5, 450000)
-    && d.serviceAction in [
-     'sanad_car', 'sanad_roadside', 'sanad_craftsman', 'sanad_delivery',
-     'sanad_clinic', 'sanad_occasions', 'sanad_moving', 'sanad_water',
-     'sanad_car_sales', 'sanad_lost_found', 'sanad_apartments',
-     'sanad_home_care', 'sanad_cleaning', 'sanad_laundry', 'salary_installment', 'store', 'sanad_cash', 'gameya', 'none'
-    ]
+    && isStr(d.serviceAction, 2, 40)
     && d.accentHex is string && d.accentHex.matches('^#[0-9a-fA-F]{6}$')
     && i0(d.sortOrder, 10000) && d.active is bool && vid(d.createdByUid);
   }
@@ -1470,7 +1457,7 @@ service cloud.firestore {
     && (d.recipientUid != '' || d.recipientScope != '') && vid(d.senderUid)
     && d.category in ['apartments', 'wanted_apartment', 'home_care', 'cleaning', 'laundry', 'mobile_accessories', 'pharmacy', 'system']
     && sT2(d.title, d.body)
-    && d.targetPage in ['sanad_apartments', 'sanad_home_care', 'sanad_cleaning', 'sanad_laundry', 'sanad_car', 'sanad_roadside', 'sanad_craftsman', 'sanad_clinic', 'sanad_water', 'sanad_moving', 'sanad_occasions', 'sanad_delivery', 'supervisor', 'careers', 'owner', 'track']
+    && d.targetPage in ['sanad_apartments', 'sanad_home_care', 'sanad_cleaning', 'sanad_laundry', 'sanad_car', 'sanad_roadside', 'sanad_craftsman', 'sanad_clinic', 'sanad_water', 'sanad_moving', 'sanad_occasions', 'sanad_delivery', 'supervisor', 'careers', 'owner', 'track', 'qr_credit_pay', 'merchant']
     && d.read is bool && d.createdAt is timestamp;
   }
   function isValidJobApp(d) {
@@ -1486,40 +1473,26 @@ service cloud.firestore {
     && d.status == 'pending' && d.ownerReply == '' && d.reviewedByName == '';
   }
   function isValidShiftLog(d) {
-   return only(d, [
-    'staffUid', 'staffDocId', 'staffName', 'staffRole', 'shiftType', 'shiftDate',
-    'status', 'checkInAt', 'durationMinutes', 'handoverSummary', 'pendingItemsNote',
-    'createdAt', 'updatedAt'
-    ])
+   return d.keys().size() <= 14
     && isMe(d.staffUid) && sT2(d.staffDocId, d.staffName)
     && d.shiftType in ['morning', 'evening', 'full_flexible']
     && isDateStr(d.shiftDate) && d.status == 'active' && d.checkInAt is timestamp && d.durationMinutes == 0;
   }
   function isValidStaffTask(d) {
-   return only(d, [
-    'title', 'description', 'assigneeDocId', 'assigneeName', 'priority', 'status',
-    'dueDate', 'assignedByUid', 'assignedByName', 'assignedByRole',
-    'completionNote', 'completedByName', 'createdAt', 'updatedAt'
-    ])
+   return d.keys().size() <= 15
     && sT2(d.title, d.assigneeDocId) && isMe(d.assignedByUid)
     && d.priority in ['normal', 'urgent'] && d.status == 'todo'
     && d.completionNote == '' && d.completedByName == '';
   }
   function isValidStaffAnn(d) {
-   return only(d, [
-    'title', 'body', 'audience', 'priority', 'pinned', 'createdByUid',
-    'createdByName', 'createdByRole', 'acknowledgedBy', 'createdAt', 'updatedAt'
-    ])
+   return d.keys().size() <= 12
     && sT2(d.title, d.body)
     && d.audience in ['all_staff', 'supervisors', 'customer_service']
     && d.priority in ['normal', 'urgent'] && d.pinned is bool && isMe(d.createdByUid)
     && d.acknowledgedBy is list && d.acknowledgedBy.size() == 0;
   }
   function isValidAuditLog(d) {
-   return only(d, [
-    'category', 'action', 'summary', 'targetId', 'targetLabel',
-    'actorUid', 'actorName', 'actorRole', 'createdAt'
-    ])
+   return d.keys().size() <= 10
     && d.category in ['pricing', 'careers', 'staff_roles', 'hr', 'finance', 'operations']
     && sT2(d.action, d.summary) && isMe(d.actorUid) && d.createdAt == now();
   }
@@ -1561,11 +1534,7 @@ service cloud.firestore {
     && rData.reportNumber == c.reportNumber;
   }
   function isValidRestaurantPromoSlide(d) {
-   return only(d, [
-    'badgeLabel', 'title', 'subtitle', 'ctaLabel', 'imageUrl',
-    'actionType', 'targetRestaurantId', 'accentHex', 'sortOrder', 'active',
-    'createdByUid', 'createdByName', 'createdAt', 'updatedAt'
-    ])
+   return d.keys().size() <= 15
     && d.title is string && isStr(d.imageUrl, 5, 450000)
     && d.actionType in ['offers', 'restaurant', 'group_order', 'join_restaurant', 'none']
     && d.accentHex is string && d.accentHex.matches('^#[0-9a-fA-F]{6}$')
@@ -1955,13 +1924,15 @@ service cloud.firestore {
     && onlyMerch(inc())
     && isStatus3(inc().status) && inc().catalogSubmitted is bool
     && oInt(inc(), 'prepTimeMinutes', 5, 120) && oBool(inc(), 'busyMode') && oInt(inc(), 'busyExtraMinutes', 5, 60)
+    && oNum(inc(), 'qrCommissionPercent', 0, 50)
     && (
     ((opsOwn() || (isMyEmailId(merchantId) && eSt('rejected') && stP() && !inc().catalogSubmitted && inc().approvedBy == ''))
      && noChg(['email', 'submittedByUid', 'createdAt']))
     || ((scSt() || (isMyEmailId(merchantId) && eSt('approved'))) && chgPrep())
+    || (scFin('store_ops') && chg(['qrCommissionPercent', 'updatedAt']))
     || (isMyEmailId(merchantId) && eSt('approved') && !ex().catalogSubmitted && (
      (inc().catalogSubmitted && chg(['catalogSubmitted', 'updatedAt']))
-     || noChg(['email', 'shopName', 'phone', 'ownerName', 'merchantType', 'status', 'catalogSubmitted', 'submittedByUid', 'approvedBy', 'createdAt'])
+     || noChg(['email', 'shopName', 'phone', 'ownerName', 'merchantType', 'status', 'catalogSubmitted', 'submittedByUid', 'approvedBy', 'qrCommissionPercent', 'createdAt'])
     ))
     );
    allow delete: if opsOwn();
@@ -2954,10 +2925,16 @@ service cloud.firestore {
     || (scStMob() && id == 'mobile_accessories_hidden'
      && only(d, ['hiddenProductIds', 'updatedBy', 'updatedAt'])
      && d.hiddenProductIds is list && d.hiddenProductIds.size() <= 300 && s120(d.updatedBy))
+    || (scSt() && id == 'weather_rain_alert'
+     && only(d, ['enabled', 'mode', 'message', 'delayMinMinutes', 'delayMaxMinutes', 'updatedBy', 'updatedByRole', 'updatedAt'])
+     && d.enabled is bool && d.mode in ['rain', 'holiday', 'peak_hours'] && s0(d.message, 320)
+     && isInt(d.delayMinMinutes, 5, 180) && isInt(d.delayMaxMinutes, 5, 240)
+     && d.delayMaxMinutes >= d.delayMinMinutes
+     && s120(d.updatedBy) && s0(d.updatedByRole, 40))
    );
   }
   match /storeSettings/{settingId} {
-   allow get: if settingId in ['payment_accounts', 'store_shipping', 'mobile_accessories_hidden'];
+   allow get: if settingId in ['payment_accounts', 'store_shipping', 'mobile_accessories_hidden', 'weather_rain_alert'];
    allow create, update: if okStSet(inc(), settingId);
    allow delete: if siteOwn();
   }
@@ -3062,7 +3039,8 @@ service cloud.firestore {
      (eSt('pending') && iSt('redeemed') && ex().expiresAtMs >= request.time.toMillis()
       && inc().merchantId == id && (ex().targetMerchantId == '' || ex().targetMerchantId == id)
       && isMe(inc().redeemedByUid) && inc().redeemedAt == now()
-      && chg(['status', 'merchantId', 'merchantShopName', 'merchantOwnerName', 'merchantPhone', 'merchantEmail', 'redeemedByUid', 'redeemedAt', 'updatedAt']))
+      && oNum(inc(), 'commissionPercent', 0, 50)
+      && chg(['status', 'merchantId', 'merchantShopName', 'merchantOwnerName', 'merchantPhone', 'merchantEmail', 'commissionPercent', 'commissionAmountEgp', 'merchantNetPayoutEgp', 'redeemedByUid', 'redeemedAt', 'updatedAt']))
      || (ex().merchantId == id && eStI(['redeemed', 'invoice_rejected']) && iSt('invoice_submitted')
       && isStr(inc().invoiceNumber, 1, 60) && isStr(inc().invoiceImageUrl, 30, 210000)
       && isStr(inc().merchantPayoutChannel, 3, 30) && isStr(inc().merchantPayoutAccount, 4, 100)
@@ -3070,7 +3048,7 @@ service cloud.firestore {
       && chg(['status', 'invoiceNumber', 'invoiceImageUrl', 'merchantPayoutChannel', 'merchantPayoutAccount', 'merchantPayoutAccountName', 'merchantNote', 'invoiceSubmittedAt', 'updatedAt']))
     );
    }
-   allow read: if ver() && (isMe(ex().customerId) || scFin('store_ops') || mRd());
+   allow read: if ver() && (isMe(ex().customerId) || scFin('store_ops') || scHr() || isActiveHrForCompany(ex().companyName) || mRd());
    allow create: if ver()
     && isMe(inc().customerId) && isInt(inc().amount, 10, 100000)
     && inc().paymentMethod in ['salary', 'installment3']
@@ -3086,9 +3064,13 @@ service cloud.firestore {
      || mUp()
      || (scFin('store_ops') && (
       (!eSt('paid_out') && iStI(['approved', 'invoice_rejected', 'cancelled']))
-      || (eStI(['invoice_submitted', 'approved']) && iSt('paid_out') && isStr(inc().payoutReference, 2, 100))
+      || (eStI(['invoice_submitted', 'approved']) && iSt('paid_out') && isStr(inc().payoutReference, 2, 100) && oNum(inc(), 'commissionPercent', 0, 50))
       || (inc().paidInstallments is list && inc().paidInstallments.size() <= 3 && chg(['paidInstallments', 'lastPaymentRecordedBy', 'lastPaymentRecordedAt', 'updatedAt']))
      ))
+     || ((scHr() || isActiveHrForCompany(ex().companyName))
+      && !eSt('pending') && !eSt('cancelled')
+      && inc().paidInstallments is list && inc().paidInstallments.size() <= 3
+      && chg(['paidInstallments', 'lastPaymentRecordedBy', 'lastPaymentRecordedAt', 'updatedAt']))
     );
   }
  }

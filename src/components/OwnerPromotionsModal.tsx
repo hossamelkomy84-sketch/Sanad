@@ -28,6 +28,10 @@ import {
   PromotionNotification,
   StoreCategory,
 } from '../types';
+import {
+  getServiceMarketingMeta,
+  SERVICE_MARKETING_TEMPLATES,
+} from '../utils/autoPromoScheduler';
 
 interface OwnerPromotionsModalProps {
   open: boolean;
@@ -54,6 +58,7 @@ export function OwnerPromotionsModal({
   const [message, setMessage] = useState('');
   const [category, setCategory] = useState<CategoryId | 'all'>('all');
   const [productId, setProductId] = useState('');
+  const [targetServicePage, setTargetServicePage] = useState('');
   const [saving, setSaving] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -100,6 +105,7 @@ export function OwnerPromotionsModal({
     setMessage('');
     setCategory('all');
     setProductId('');
+    setTargetServicePage('');
     setErrorMsg(null);
   }
 
@@ -110,6 +116,20 @@ export function OwnerPromotionsModal({
     setMessage(promo.message);
     setCategory(promo.category);
     setProductId(promo.productId || '');
+    setTargetServicePage(promo.targetServicePage || '');
+    setErrorMsg(null);
+    setFeedback(null);
+  }
+
+  function applyServiceTemplate(servicePage: string) {
+    const tpl = getServiceMarketingMeta(servicePage);
+    if (!tpl) return;
+    setTitle(tpl.title);
+    setDiscountLabel(tpl.discountLabel);
+    setMessage(tpl.message);
+    setCategory('all');
+    setProductId('');
+    setTargetServicePage(tpl.targetServicePage);
     setErrorMsg(null);
     setFeedback(null);
   }
@@ -142,7 +162,8 @@ export function OwnerPromotionsModal({
             message: cleanMessage.slice(0, 300),
             discountLabel: cleanLabel.slice(0, 40),
             category,
-            productId,
+            productId: targetServicePage ? '' : productId,
+            targetServicePage,
             updatedAt: serverTimestamp(),
           });
           setFeedback('تم تحديث التنبيه/العرض بنجاح ويظهر الآن بالبيانات المحدّثة لدى المستخدمين.');
@@ -159,7 +180,8 @@ export function OwnerPromotionsModal({
             message: cleanMessage.slice(0, 300),
             discountLabel: cleanLabel.slice(0, 40),
             category,
-            productId,
+            productId: targetServicePage ? '' : productId,
+            targetServicePage,
             active: true,
             createdBy: ownerUid,
             createdAt: serverTimestamp(),
@@ -212,13 +234,14 @@ export function OwnerPromotionsModal({
           discountLabel: item.discountLabel,
           category: item.category,
           productId: item.productId,
+          targetServicePage: item.targetServicePage || '',
           active: true,
           createdBy: ownerUid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
       }
-      setFeedback('تم تفعيل باقة العروض الافتراضية بنجاح.');
+      setFeedback('تم تفعيل باقة إشعارات العروض وخدمات سند الافتراضية بنجاح.');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'promotions');
     } finally {
@@ -341,15 +364,63 @@ export function OwnerPromotionsModal({
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {/* Quick Marketing Templates for Sanad Services */}
+            <div className="bg-sky-50/80 border border-sky-200 rounded-xl p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold text-[#0369A1] inline-flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>قوالب تسويقية جاهزة لخدمات سند (تعبئة بضغطة واحدة)</span>
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {SERVICE_MARKETING_TEMPLATES.slice(0, 10).map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => applyServiceTemplate(tpl.targetServicePage)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                      targetServicePage === tpl.targetServicePage
+                        ? 'bg-[#0369A1] text-white border-[#0369A1]'
+                        : 'bg-white text-slate-700 border-sky-200 hover:border-[#0369A1] hover:text-[#0369A1]'
+                    }`}
+                  >
+                    {tpl.discountLabel}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  ربط بخدمة من خدمات سند (اختياري)
+                </label>
+                <select
+                  value={targetServicePage}
+                  onChange={(e) => {
+                    setTargetServicePage(e.target.value);
+                    if (e.target.value) setProductId('');
+                  }}
+                  className="w-full text-sm px-3.5 py-2.5 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#0369A1]"
+                >
+                  <option value="">عرض متجر / منتجات</option>
+                  {SERVICE_MARKETING_TEMPLATES.map((tpl) => (
+                    <option key={tpl.targetServicePage} value={tpl.targetServicePage}>
+                      {tpl.serviceNameAr}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   القسم المرتبط بالعرض
                 </label>
                 <select
                   value={category}
+                  disabled={Boolean(targetServicePage)}
                   onChange={(e) => setCategory(e.target.value as CategoryId | 'all')}
-                  className="w-full text-sm px-3.5 py-2.5 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#C86D24]"
+                  className="w-full text-sm px-3.5 py-2.5 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#C86D24] disabled:opacity-50"
                 >
                   <option value="all">جميع أقسام المتجر</option>
                   {categories.map((c) => (
@@ -366,8 +437,9 @@ export function OwnerPromotionsModal({
                 </label>
                 <select
                   value={productId}
+                  disabled={Boolean(targetServicePage)}
                   onChange={(e) => setProductId(e.target.value)}
-                  className="w-full text-sm px-3.5 py-2.5 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#C86D24]"
+                  className="w-full text-sm px-3.5 py-2.5 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#C86D24] disabled:opacity-50"
                 >
                   <option value="">بدون منتج محدد</option>
                   {products.slice(0, 120).map((p) => (
@@ -464,7 +536,11 @@ export function OwnerPromotionsModal({
                           {promo.discountLabel}
                         </span>
                         <span className="text-slate-500">
-                          {promo.category === 'all' ? 'جميع الأقسام' : getCategoryName(promo.category)}
+                          {promo.targetServicePage
+                            ? getServiceMarketingMeta(promo.targetServicePage)?.serviceNameAr || 'خدمات سند'
+                            : promo.category === 'all'
+                              ? 'جميع الأقسام'
+                              : getCategoryName(promo.category)}
                         </span>
                         <span
                           className={`font-semibold px-2 py-0.5 rounded ${

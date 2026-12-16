@@ -13,9 +13,11 @@ import {
   Banknote,
   CheckCircle2,
   Copy,
+  Download,
   FileCheck2,
   Loader2,
   QrCode,
+  RotateCcw,
   Search,
   Send,
   ShieldCheck,
@@ -27,6 +29,7 @@ import {
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
+  Merchant,
   QR_CREDIT_STATUS_META,
   QR_PAYOUT_CHANNEL_LABELS,
   QrCreditPayment,
@@ -35,7 +38,13 @@ import {
 } from '../types';
 import { formatEGP } from '../utils/pricing';
 import { compressImageFileToDataUrl } from '../utils/imageUpload';
-import { formatQrTimestampAr } from '../utils/qrCreditHelpers';
+import { downloadArabicCsv } from '../utils/exportUtils';
+import {
+  computeQrCommissionBreakdown,
+  formatQrTimestampAr,
+  getQrMonthKey,
+} from '../utils/qrCreditHelpers';
+import { sendSanadNotification } from '../utils/sanadNotifications';
 
 interface SupervisorQrSettlementsPanelProps {
   userUid: string;
@@ -60,8 +69,11 @@ export function SupervisorQrSettlementsPanel({
   canManagePayouts,
 }: SupervisorQrSettlementsPanelProps) {
   const [items, setItems] = useState<QrCreditPayment[]>([]);
+  const [merchantsMap, setMerchantsMap] = useState<Record<string, Merchant>>({});
   const [loading, setLoading] = useState(true);
   const [filterTab, setFilterTab] = useState<FilterTab>('invoice_submitted');
+  const [selectedMonth, setSelectedMonth] = useState<string>('all');
+  const [selectedShop, setSelectedShop] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [previewImg, setPreviewImg] = useState<string | null>(null);
@@ -69,8 +81,12 @@ export function SupervisorQrSettlementsPanel({
   // Action modals
   const [rejectTarget, setRejectTarget] = useState<QrCreditPayment | null>(null);
   const [rejectReason, setRejectReason] = useState('');
+  const [refundTarget, setRefundTarget] = useState<QrCreditPayment | null>(null);
+  const [refundReason, setRefundReason] = useState('');
   const [payoutTarget, setPayoutTarget] = useState<QrCreditPayment | null>(null);
   const [payoutChannel, setPayoutChannel] = useState<QrPayoutChannel>('vodafone_cash');
+  const [payoutCommissionPct, setPayoutCommissionPct] = useState<string>('0');
+  const [saveAsMerchantDefaultPct, setSaveAsMerchantDefaultPct] = useState<boolean>(false);
   const [payoutReference, setPayoutReference] = useState('');
   const [payoutReceiptUrl, setPayoutReceiptUrl] = useState('');
   const [payoutNote, setPayoutNote] = useState('');
@@ -99,28 +115,61 @@ export function SupervisorQrSettlementsPanel({
         handleFirestoreError(err, OperationType.LIST, 'qrCreditPayments');
       }
     );
-    return () => unsub();
+    const unsubMerchants = onSnapshot(
+      query(collection(db, 'merchants'), limit(200)),
+      (snap) => {
+        const next: Record<string, Merchant> = {};
+        snap.docs.forEach((d) => {
+          next[d.id] = { id: d.id, ...(d.data() as Omit<Merchant, 'id'>) };
+        });
+        setMerchantsMap(next);
+      },
+      () => {
+        // Non-blocking: commission defaults to item.commissionPercent or 0
+      }
+    );
+    return () => {
+      unsub();
+      unsubMerchants();
+    };
   }, []);
+
+  const getEffectiveBreakdown = (item: QrCreditPayment) => {
+    const fallbackPct = merchantsMap[item.merchantId]?.qrCommissionPercent ?? 0;
+    const pct =
+      typeof item.commissionPercent === 'number' && Number.isFinite(item.commissionPercent)
+        ? item.commissionPercent
+        : fallbackPct;
+    return computeQrCommissionBreakdown(item.amount, pct);
+  };
 
   const summary = useMemo(() => {
     let pendingReviewCount = 0;
     let pendingReviewAmount = 0;
     let approvedAwaitingPayoutAmount = 0;
     let approvedCount = 0;
-    let paidOutAmount = 0;
+    let paidOutNetAmount = 0;
+    let totalCommissionProfit = 0;
     let totalRedeemedAmount = 0;
 
     for (const item of items) {
       if (item.status === 'cancelled' || item.status === 'pending') continue;
+      const fallbackPct = merchantsMap[item.merchantId]?.qrCommissionPercent ?? 0;
+      const pct =
+        typeof item.commissionPercent === 'number' && Number.isFinite(item.commissionPercent)
+          ? item.commissionPercent
+          : fallbackPct;
+      const bd = computeQrCommissionBreakdown(item.amount, pct);
       totalRedeemedAmount += item.amount;
+      totalCommissionProfit += bd.commissionAmountEgp;
       if (item.status === 'invoice_submitted') {
         pendingReviewCount += 1;
-        pendingReviewAmount += item.amount;
+        pendingReviewAmount += bd.merchantNetPayoutEgp;
       } else if (item.status === 'approved') {
         approvedCount += 1;
-        approvedAwaitingPayoutAmount += item.amount;
+        approvedAwaitingPayoutAmount += bd.merchantNetPayoutEgp;
       } else if (item.status === 'paid_out') {
-        paidOutAmount += item.amount;
+        paidOutNetAmount += bd.merchantNetPayoutEgp;
       }
     }
     return {
@@ -128,9 +177,27 @@ export function SupervisorQrSettlementsPanel({
       pendingReviewAmount,
       approvedCount,
       approvedAwaitingPayoutAmount,
-      paidOutAmount,
+      paidOutNetAmount,
+      totalCommissionProfit,
       totalRedeemedAmount,
     };
+  }, [items, merchantsMap]);
+
+  const monthOptions = useMemo(() => {
+    const set = new Set<string>();
+    items.forEach((it) => {
+      const mk = getQrMonthKey(it.redeemedAt || it.createdAt);
+      if (mk) set.add(mk);
+    });
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [items]);
+
+  const shopOptions = useMemo(() => {
+    const set = new Set<string>();
+    items.forEach((it) => {
+      if (it.merchantShopName) set.add(it.merchantShopName);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'ar'));
   }, [items]);
 
   const filteredItems = useMemo(() => {
@@ -143,6 +210,13 @@ export function SupervisorQrSettlementsPanel({
       if (filterTab === 'issues' && item.status !== 'invoice_rejected' && item.status !== 'cancelled') {
         return false;
       }
+      if (selectedMonth !== 'all') {
+        const mk = getQrMonthKey(item.redeemedAt || item.createdAt);
+        if (mk !== selectedMonth) return false;
+      }
+      if (selectedShop !== 'all' && item.merchantShopName !== selectedShop) {
+        return false;
+      }
       if (!q) return true;
       return (
         item.voucherCode.toLowerCase().includes(q) ||
@@ -153,21 +227,37 @@ export function SupervisorQrSettlementsPanel({
         item.merchantPayoutAccount.toLowerCase().includes(q)
       );
     });
-  }, [items, filterTab, searchQuery]);
+  }, [items, filterTab, selectedMonth, selectedShop, searchQuery]);
 
   const handleApproveInvoice = async (item: QrCreditPayment) => {
     if (!canManagePayouts) return;
     setBusyId(item.id);
     setActionError(null);
+    const bd = getEffectiveBreakdown(item);
     try {
       await updateDoc(doc(db, 'qrCreditPayments', item.id), {
         status: 'approved' as QrCreditPaymentStatus,
+        commissionPercent: bd.commissionPercent,
+        commissionAmountEgp: bd.commissionAmountEgp,
+        merchantNetPayoutEgp: bd.merchantNetPayoutEgp,
         reviewedByUid: userUid,
         reviewedByName: (userDisplayName || 'مشرف المتجر').slice(0, 120),
         supervisorReviewNote: 'تمت مراجعة الفاتورة ومطابقة المبلغ — جاهز للصرف للتاجر.',
         reviewedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      if (item.redeemedByUid) {
+        void sendSanadNotification({
+          recipientUid: item.redeemedByUid,
+          senderUid: userUid,
+          category: 'system',
+          title: `تم اعتماد فاتورة QR #${item.invoiceNumber || item.voucherCode}`,
+          body: `تمت مطابقة الفاتورة واعتماد صافي مبلغ ${formatEGP(bd.merchantNetPayoutEgp)} للتحويل إلى حسابك قريباً.`,
+          targetPage: 'merchant',
+          targetTab: 'qr_pos',
+          refId: item.id,
+        });
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `qrCreditPayments/${item.id}`);
       setActionError('تعذر اعتماد الفاتورة. يرجى المحاولة مجدداً.');
@@ -195,6 +285,18 @@ export function SupervisorQrSettlementsPanel({
         reviewedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      if (rejectTarget.redeemedByUid) {
+        void sendSanadNotification({
+          recipientUid: rejectTarget.redeemedByUid,
+          senderUid: userUid,
+          category: 'system',
+          title: `ملاحظة على فاتورة QR #${rejectTarget.invoiceNumber || rejectTarget.voucherCode}`,
+          body: `يرجى مراجعة الفاتورة وإعادة رفعها: ${reason.slice(0, 260)}`,
+          targetPage: 'merchant',
+          targetTab: 'qr_pos',
+          refId: rejectTarget.id,
+        });
+      }
       setRejectTarget(null);
       setRejectReason('');
     } catch (err) {
@@ -205,9 +307,113 @@ export function SupervisorQrSettlementsPanel({
     }
   };
 
+  const handleConfirmRefundCancel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!refundTarget || !canManagePayouts) return;
+    const reason = refundReason.trim();
+    if (reason.length < 3) {
+      setActionError('يرجى توضيح سبب الإلغاء / المرتجع قبل إعادة الحد الائتماني للعميل.');
+      return;
+    }
+    setBusyId(refundTarget.id);
+    setActionError(null);
+    try {
+      await updateDoc(doc(db, 'qrCreditPayments', refundTarget.id), {
+        status: 'cancelled' as QrCreditPaymentStatus,
+        reviewedByUid: userUid,
+        reviewedByName: (userDisplayName || 'مشرف المتجر').slice(0, 120),
+        supervisorReviewNote: `إلغاء ومرتجع: ${reason}`.slice(0, 400),
+        reviewedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      if (refundTarget.customerId) {
+        void sendSanadNotification({
+          recipientUid: refundTarget.customerId,
+          senderUid: userUid,
+          category: 'system',
+          title: `تم إلغاء عملية QR واسترداد ${formatEGP(refundTarget.amount)} لحدك الائتماني`,
+          body: `تم إلغاء عملية الشراء بالكود ${refundTarget.voucherCode} لدى «${refundTarget.merchantShopName || 'المحل'}» (${reason.slice(0, 180)}) وعاد المبلغ لحدك الائتماني المتاح فوراً.`,
+          targetPage: 'qr_credit_pay',
+          refId: refundTarget.id,
+        });
+      }
+      if (refundTarget.redeemedByUid) {
+        void sendSanadNotification({
+          recipientUid: refundTarget.redeemedByUid,
+          senderUid: userUid,
+          category: 'system',
+          title: `تم إلغاء عملية QR #${refundTarget.invoiceNumber || refundTarget.voucherCode}`,
+          body: `تم إلغاء المعاملة بمبلغ ${formatEGP(refundTarget.amount)} وإرجاع الحد الائتماني للعميل. السبب: ${reason.slice(0, 200)}`,
+          targetPage: 'merchant',
+          targetTab: 'qr_pos',
+          refId: refundTarget.id,
+        });
+      }
+      setRefundTarget(null);
+      setRefundReason('');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `qrCreditPayments/${refundTarget.id}`);
+      setActionError('تعذر إلغاء العملية واسترداد الرصيد حالياً.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleExportCsv = () => {
+    const headers = [
+      'كود العملية',
+      'التاريخ',
+      'الحالة',
+      'العميل',
+      'جهة العمل',
+      'المحل المتعاقد',
+      'رقم الفاتورة',
+      'طريقة السداد',
+      'إجمالي الفاتورة (ج.م)',
+      'نسبة العمولة %',
+      'عمولة سند (ج.م)',
+      'صافي مستحقات التاجر (ج.م)',
+      'وسيلة التحويل',
+      'حساب التاجر',
+      'المرجع البنكي / المحفظة',
+      'تم الصرف بواسطة',
+      'ملاحظات المشرف',
+    ];
+    const rows = filteredItems.map((it) => {
+      const bd = getEffectiveBreakdown(it);
+      const statusLabel = QR_CREDIT_STATUS_META[it.status]?.labelAr || it.status;
+      const channelKey = it.payoutChannel || it.merchantPayoutChannel;
+      const channelLabel = channelKey ? QR_PAYOUT_CHANNEL_LABELS[channelKey] : '';
+      return [
+        it.voucherCode,
+        formatQrTimestampAr(it.redeemedAt || it.createdAt),
+        statusLabel,
+        it.customerName,
+        it.companyName,
+        it.merchantShopName || '',
+        it.invoiceNumber || '',
+        it.paymentMethod === 'installment3' ? 'تقسيط 3 شهور' : 'دفعة عند المرتب',
+        bd.grossAmount,
+        bd.commissionPercent,
+        bd.commissionAmountEgp,
+        bd.merchantNetPayoutEgp,
+        channelLabel,
+        it.merchantPayoutAccount || '',
+        it.payoutReference || '',
+        it.paidOutByName || '',
+        it.supervisorReviewNote || '',
+      ];
+    });
+    const suffix = selectedMonth === 'all' ? 'all' : selectedMonth;
+    downloadArabicCsv(`sanad-qr-settlements-${suffix}.csv`, headers, rows);
+  };
+
   const openPayoutModal = (item: QrCreditPayment) => {
+    const bd = getEffectiveBreakdown(item);
     setPayoutTarget(item);
     setPayoutChannel(item.merchantPayoutChannel || 'vodafone_cash');
+    setPayoutCommissionPct(String(bd.commissionPercent));
+    setSaveAsMerchantDefaultPct(false);
     setPayoutReference('');
     setPayoutReceiptUrl('');
     setPayoutNote('');
@@ -238,6 +444,11 @@ export function SupervisorQrSettlementsPanel({
       setActionError('يرجى إدخال رقم العملية المرجعي للتحويل.');
       return;
     }
+    const parsedPct = Number(payoutCommissionPct);
+    const bd = computeQrCommissionBreakdown(
+      payoutTarget.amount,
+      Number.isFinite(parsedPct) ? parsedPct : 0
+    );
     setBusyId(payoutTarget.id);
     setActionError(null);
     try {
@@ -247,11 +458,32 @@ export function SupervisorQrSettlementsPanel({
         payoutReference: cleanRef.slice(0, 100),
         payoutReceiptUrl,
         payoutNote: payoutNote.trim().slice(0, 400),
+        commissionPercent: bd.commissionPercent,
+        commissionAmountEgp: bd.commissionAmountEgp,
+        merchantNetPayoutEgp: bd.merchantNetPayoutEgp,
         paidOutByUid: userUid,
         paidOutByName: (userDisplayName || 'مشرف المتجر').slice(0, 120),
         paidOutAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      if (saveAsMerchantDefaultPct && payoutTarget.merchantId) {
+        void updateDoc(doc(db, 'merchants', payoutTarget.merchantId), {
+          qrCommissionPercent: bd.commissionPercent,
+          updatedAt: serverTimestamp(),
+        }).catch(() => undefined);
+      }
+      if (payoutTarget.redeemedByUid) {
+        void sendSanadNotification({
+          recipientUid: payoutTarget.redeemedByUid,
+          senderUid: userUid,
+          category: 'system',
+          title: `تم تحويل ${formatEGP(bd.merchantNetPayoutEgp)} لحسابك ✓`,
+          body: `تم صرف مستحقات فاتورة QR #${payoutTarget.invoiceNumber || payoutTarget.voucherCode} عبر ${QR_PAYOUT_CHANNEL_LABELS[payoutChannel]} برقم مرجعي ${cleanRef}.`,
+          targetPage: 'merchant',
+          targetTab: 'qr_pos',
+          refId: payoutTarget.id,
+        });
+      }
       setPayoutTarget(null);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `qrCreditPayments/${payoutTarget.id}`);
@@ -286,16 +518,25 @@ export function SupervisorQrSettlementsPanel({
             </p>
           </div>
         </div>
+        <button
+          type="button"
+          disabled={filteredItems.length === 0}
+          onClick={handleExportCsv}
+          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 disabled:opacity-40 text-white text-xs font-bold border border-white/20 transition"
+        >
+          <Download className="w-4 h-4" />
+          <span>تصدير كشف التسويات (Excel / CSV)</span>
+        </button>
       </div>
 
       {/* KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <div className="rounded-2xl bg-indigo-50 border border-indigo-200 p-4">
           <div className="text-xs font-bold text-indigo-700">بانتظار مراجعة الفاتورة</div>
           <div className="text-xl font-black text-indigo-950 mt-1">
             {summary.pendingReviewCount} فاتورة
           </div>
-          <div className="text-xs text-indigo-700 mt-0.5">{formatEGP(summary.pendingReviewAmount)}</div>
+          <div className="text-xs text-indigo-700 mt-0.5">صافي: {formatEGP(summary.pendingReviewAmount)}</div>
         </div>
         <div className="rounded-2xl bg-teal-50 border border-teal-200 p-4">
           <div className="text-xs font-bold text-teal-700">معتمدة وجاهزة للتحويل</div>
@@ -305,12 +546,18 @@ export function SupervisorQrSettlementsPanel({
           <div className="text-xs text-teal-700 mt-0.5">{summary.approvedCount} عملية</div>
         </div>
         <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-4">
-          <div className="text-xs font-bold text-emerald-700">إجمالي ما تم تحويله</div>
+          <div className="text-xs font-bold text-emerald-700">صافي ما تم تحويله للتجار</div>
           <div className="text-xl font-black text-emerald-950 mt-1">
-            {formatEGP(summary.paidOutAmount)}
+            {formatEGP(summary.paidOutNetAmount)}
           </div>
         </div>
-        <div className="rounded-2xl bg-white border border-slate-200 p-4">
+        <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4">
+          <div className="text-xs font-bold text-amber-800">صافي عمولة سند (QR)</div>
+          <div className="text-xl font-black text-amber-950 mt-1">
+            {formatEGP(summary.totalCommissionProfit)}
+          </div>
+        </div>
+        <div className="rounded-2xl bg-white border border-slate-200 p-4 col-span-2 lg:col-span-1">
           <div className="text-xs font-bold text-slate-500">إجمالي حجم عمليات QR</div>
           <div className="text-xl font-black text-slate-900 mt-1">
             {formatEGP(summary.totalRedeemedAmount)}
@@ -346,15 +593,43 @@ export function SupervisorQrSettlementsPanel({
           ))}
         </div>
 
-        <div className="relative min-w-[240px]">
-          <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="بحث بالعميل، المحل، رقم الفاتورة، الكود..."
-            className="w-full rounded-xl border border-slate-200 bg-white pr-9 pl-3 py-2 text-xs focus:outline-none focus:border-[#D81B60]"
-          />
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={selectedMonth}
+            onChange={(e) => setSelectedMonth(e.target.value)}
+            aria-label="تصفية حسب الشهر"
+            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700"
+          >
+            <option value="all">كل الشهور</option>
+            {monthOptions.map((mk) => (
+              <option key={mk} value={mk}>
+                {mk}
+              </option>
+            ))}
+          </select>
+          <select
+            value={selectedShop}
+            onChange={(e) => setSelectedShop(e.target.value)}
+            aria-label="تصفية حسب المحل"
+            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 max-w-[180px]"
+          >
+            <option value="all">كل المحلات</option>
+            {shopOptions.map((shop) => (
+              <option key={shop} value={shop}>
+                {shop}
+              </option>
+            ))}
+          </select>
+          <div className="relative min-w-[220px] flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="بحث بالعميل، المحل، رقم الفاتورة، الكود..."
+              className="w-full rounded-xl border border-slate-200 bg-white pr-9 pl-3 py-2 text-xs focus:outline-none focus:border-[#D81B60]"
+            />
+          </div>
         </div>
       </div>
 
@@ -379,6 +654,7 @@ export function SupervisorQrSettlementsPanel({
           {filteredItems.map((item) => {
             const meta = QR_CREDIT_STATUS_META[item.status] || QR_CREDIT_STATUS_META.pending;
             const isBusy = busyId === item.id;
+            const bd = getEffectiveBreakdown(item);
 
             return (
               <div
@@ -389,6 +665,12 @@ export function SupervisorQrSettlementsPanel({
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-xl font-black text-slate-900">{formatEGP(item.amount)}</span>
+                      {bd.commissionPercent > 0 && (
+                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900">
+                          عمولة سند {bd.commissionPercent}% ({formatEGP(bd.commissionAmountEgp)}) · صافي للتاجر{' '}
+                          <strong className="text-emerald-800">{formatEGP(bd.merchantNetPayoutEgp)}</strong>
+                        </span>
+                      )}
                       <span
                         className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${meta.bgClass} ${meta.textClass}`}
                       >
@@ -530,7 +812,23 @@ export function SupervisorQrSettlementsPanel({
                           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-black transition"
                         >
                           <Send className="w-3.5 h-3.5" />
-                          <span>تسجيل التحويل وصرف {formatEGP(item.amount)}</span>
+                          <span>تسجيل التحويل وصرف {formatEGP(bd.merchantNetPayoutEgp)}</span>
+                        </button>
+                      )}
+
+                      {item.status !== 'paid_out' && item.status !== 'cancelled' && item.status !== 'pending' && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => {
+                            setRefundTarget(item);
+                            setRefundReason('');
+                            setActionError(null);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-rose-50 border border-slate-200 hover:border-rose-200 text-slate-700 hover:text-rose-700 text-xs font-bold transition"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>إلغاء ومرتجع</span>
                         </button>
                       )}
                     </div>
@@ -602,6 +900,57 @@ export function SupervisorQrSettlementsPanel({
         </div>
       )}
 
+      {/* Refund / Cancel & Restore Customer Credit Modal */}
+      {refundTarget && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmRefundCancel}
+            className="w-full max-w-md rounded-3xl bg-white p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-black text-rose-900">إلغاء العملية واسترداد الحد الائتماني</h3>
+              <button type="button" onClick={() => setRefundTarget(null)} className="p-1.5 rounded-lg bg-slate-100">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900 space-y-1">
+              <div>
+                العميل: <strong>{refundTarget.customerName}</strong> • المحل:{' '}
+                <strong>{refundTarget.merchantShopName || '—'}</strong>
+              </div>
+              <div>
+                سيتم إعادة مبلغ <strong>{formatEGP(refundTarget.amount)}</strong> فوراً للحد الائتماني المتاح للعميل، وإلغاء مطالبة الصرف للتاجر مع إشعار الطرفين.
+              </div>
+            </div>
+            <textarea
+              required
+              rows={3}
+              maxLength={350}
+              value={refundReason}
+              onChange={(e) => setRefundReason(e.target.value)}
+              placeholder="اكتب سبب الإلغاء أو المرتجع بوضوح (مثال: استرجاع المشتريات بالمحل باتفاق العميل والتاجر / خصم مكرر بالخطأ)..."
+              className="w-full rounded-xl border border-slate-200 p-3 text-sm focus:outline-none focus:border-rose-500"
+            />
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                disabled={busyId === refundTarget.id}
+                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-bold text-sm"
+              >
+                تأكيد الإلغاء واسترداد الرصيد
+              </button>
+              <button
+                type="button"
+                onClick={() => setRefundTarget(null)}
+                className="px-4 py-2.5 rounded-xl bg-slate-100 text-slate-700 font-bold text-sm"
+              >
+                تراجع
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Record Payout Transfer Modal */}
       {payoutTarget && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 overflow-y-auto">
@@ -621,6 +970,59 @@ export function SupervisorQrSettlementsPanel({
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {(() => {
+              const modalBd = computeQrCommissionBreakdown(
+                payoutTarget.amount,
+                Number(payoutCommissionPct)
+              );
+              return (
+                <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-bold text-slate-700">
+                      نسبة عمولة سند للمحل (%)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={50}
+                      step={0.5}
+                      value={payoutCommissionPct}
+                      onChange={(e) => setPayoutCommissionPct(e.target.value)}
+                      className="w-24 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-mono font-bold text-center"
+                      dir="ltr"
+                    />
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 text-center text-[11px] pt-1 border-t border-slate-200">
+                    <div>
+                      <div className="text-slate-500">إجمالي الفاتورة</div>
+                      <div className="font-bold text-slate-900 mt-0.5">{formatEGP(modalBd.grossAmount)}</div>
+                    </div>
+                    <div>
+                      <div className="text-amber-700">عمولة سند</div>
+                      <div className="font-bold text-amber-800 mt-0.5">
+                        - {formatEGP(modalBd.commissionAmountEgp)}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-emerald-100/80 py-1">
+                      <div className="text-emerald-800 font-bold">صافي التحويل</div>
+                      <div className="font-black text-emerald-900 mt-0.5">
+                        {formatEGP(modalBd.merchantNetPayoutEgp)}
+                      </div>
+                    </div>
+                  </div>
+                  <label className="flex items-center gap-2 text-[11px] text-slate-600 cursor-pointer pt-1">
+                    <input
+                      type="checkbox"
+                      checked={saveAsMerchantDefaultPct}
+                      onChange={(e) => setSaveAsMerchantDefaultPct(e.target.checked)}
+                      className="rounded border-slate-300"
+                    />
+                    <span>حفظ هذه النسبة كعمولة افتراضية دائمة لهذا المحل</span>
+                  </label>
+                </div>
+              );
+            })()}
 
             {payoutTarget.merchantPayoutAccount && (
               <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs">

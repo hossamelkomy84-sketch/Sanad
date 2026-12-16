@@ -1,5 +1,13 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { doc, runTransaction, serverTimestamp } from 'firebase/firestore';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  collection,
+  doc,
+  limit,
+  onSnapshot,
+  query,
+  runTransaction,
+  serverTimestamp,
+} from 'firebase/firestore';
 import {
   AlertTriangle,
   Building2,
@@ -23,6 +31,8 @@ import {
   GameyaSubscription,
   Order,
   ORDER_STATUS_META,
+  QR_CREDIT_STATUS_META,
+  QrCreditPayment,
 } from '../types';
 import { buildNextPaidInstallments, computeInstallment3Split } from '../utils/creditLimit';
 import { downloadArabicCsv, getOrderCreatedDate } from '../utils/exportUtils';
@@ -34,6 +44,7 @@ import {
 
 interface CompanyPayrollExportSectionProps {
   orders: Order[];
+  qrCreditPayments?: QrCreditPayment[];
   gameyaSubscriptions?: GameyaSubscription[];
   companyLimits?: Record<string, CompanyLimit>;
   recorderUid?: string | null;
@@ -43,7 +54,9 @@ interface CompanyPayrollExportSectionProps {
 
 interface PayrollLineItem {
   id: string;
+  sourceType: 'order' | 'qr_credit' | 'gameya';
   orderId?: string;
+  qrPaymentId?: string;
   installmentNumber?: 1 | 2 | 3;
   isPaid?: boolean;
   monthKey: string;
@@ -86,17 +99,40 @@ function formatDateAr(date: Date): string {
 
 export function CompanyPayrollExportSection({
   orders,
+  qrCreditPayments,
   gameyaSubscriptions = [],
   companyLimits,
   recorderUid = null,
-  headingTitle = 'كشوفات خصم المرتبات والأقساط والجمعيات للشركات (HR / Excel / PDF)',
-  headingSubtitle = 'تقرير شهري موحّد لكل شركة متعاقدة بأسماء الموظفين والمبالغ المستحقة للخصم من الراتب (طلبات المرتب + أقساط 3 شهور + اشتراك سند جمعية) جاهز للتصدير والطباعة وتأكيد سداد الأقساط لتجديد حد الموظف تلقائياً',
+  headingTitle = 'كشوفات خصم المرتبات والأقساط ومشتريات QR والجمعيات للشركات (HR / Excel / PDF)',
+  headingSubtitle = 'تقرير شهري موحّد لكل شركة متعاقدة بأسماء الموظفين والمبالغ المستحقة للخصم من الراتب (طلبات المتجر + مشتريات المحلات بكود QR + أقساط 3 شهور + اشتراك سند جمعية) جاهز للتصدير والطباعة وتأكيد سداد الأقساط لتجديد حد الموظف تلقائياً',
 }: CompanyPayrollExportSectionProps) {
+  const [loadedQrPayments, setLoadedQrPayments] = useState<QrCreditPayment[]>([]);
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const inFlightKeysRef = useRef<Set<string>>(new Set());
   const isNativeAndroid = isNativePlatform();
+
+  useEffect(() => {
+    if (qrCreditPayments !== undefined) {
+      setLoadedQrPayments([]);
+      return;
+    }
+    const unsub = onSnapshot(
+      query(collection(db, 'qrCreditPayments'), limit(200)),
+      (snap) => {
+        setLoadedQrPayments(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<QrCreditPayment, 'id'>) }))
+        );
+      },
+      () => {
+        // Non-blocking if viewer lacks broad QR list permission
+      }
+    );
+    return () => unsub();
+  }, [qrCreditPayments]);
+
+  const effectiveQrPayments = qrCreditPayments ?? loadedQrPayments;
 
   const defaultNextMonthKey = useMemo(() => {
     const now = new Date();
@@ -104,13 +140,14 @@ export function CompanyPayrollExportSection({
   }, []);
 
   async function handleToggleInstallmentPaid(item: PayrollLineItem) {
-    if (!recorderUid || !item.orderId || !item.installmentNumber) return;
+    const targetCollection = item.qrPaymentId ? 'qrCreditPayments' : 'orders';
+    const targetDocId = item.qrPaymentId || item.orderId;
+    if (!recorderUid || !targetDocId || !item.installmentNumber) return;
     if (inFlightKeysRef.current.has(item.id)) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setActionError('لا يوجد اتصال بالإنترنت حالياً. يرجى التأكد من الاتصال قبل تسجيل السداد.');
       return;
     }
-    const orderId = item.orderId;
     const slotNumber = item.installmentNumber;
     const targetPaid = !item.isPaid;
 
@@ -119,20 +156,29 @@ export function CompanyPayrollExportSection({
     setActionError(null);
     setActionFeedback(null);
     try {
-      const orderRef = doc(db, 'orders', orderId);
+      const targetRef = doc(db, targetCollection, targetDocId);
       let updated = false;
       await runTransaction(db, async (tx) => {
-        const snap = await tx.get(orderRef);
+        const snap = await tx.get(targetRef);
         if (!snap.exists()) return;
-        const latestOrder = { id: snap.id, ...(snap.data() as Omit<Order, 'id'>) };
+        const raw = snap.data() as {
+          status?: string;
+          paymentMethod?: 'salary' | 'installment3';
+          paidInstallments?: number[];
+        };
         if (
-          latestOrder.status === 'cancelled' ||
-          (latestOrder.paymentMethod !== 'salary' && latestOrder.paymentMethod !== 'installment3')
+          raw.status === 'cancelled' ||
+          (targetCollection === 'qrCreditPayments' && raw.status === 'pending') ||
+          (raw.paymentMethod !== 'salary' && raw.paymentMethod !== 'installment3')
         ) {
           return;
         }
-        const nextPaid = buildNextPaidInstallments(latestOrder, slotNumber, targetPaid);
-        tx.update(orderRef, {
+        const nextPaid = buildNextPaidInstallments(
+          { paymentMethod: raw.paymentMethod, paidInstallments: raw.paidInstallments },
+          slotNumber,
+          targetPaid
+        );
+        tx.update(targetRef, {
           paidInstallments: nextPaid,
           lastPaymentRecordedAt: serverTimestamp(),
           lastPaymentRecordedBy: recorderUid,
@@ -143,8 +189,8 @@ export function CompanyPayrollExportSection({
       if (updated) {
         setActionFeedback(
           targetPaid
-            ? `تم تسجيل سداد ${item.installmentLabel} للطلب ${item.orderNumber} وإعادة ${formatEGP(item.amount)} لحد الموظف المتجدد ✓`
-            : `تم التراجع عن تسجيل سداد ${item.installmentLabel} للطلب ${item.orderNumber}.`
+            ? `تم تسجيل سداد ${item.installmentLabel} للمرجع ${item.orderNumber} وإعادة ${formatEGP(item.amount)} لحد الموظف المتجدد ✓`
+            : `تم التراجع عن تسجيل سداد ${item.installmentLabel} للمرجع ${item.orderNumber}.`
         );
       } else {
         setActionError('لم يتم تعديل القسط لأن الطلب ملغى أو لم يعد قابلاً للتحصيل.');
@@ -154,7 +200,7 @@ export function CompanyPayrollExportSection({
       const code = (error as { code?: string })?.code;
       setActionError(
         code === 'permission-denied'
-          ? 'ليس لديك صلاحية لتسجيل سداد هذا الطلب حالياً.'
+          ? 'ليس لديك صلاحية لتسجيل سداد هذا البند حالياً.'
           : 'تعذر حفظ حالة السداد حالياً. يرجى التحقق من الاتصال والمحاولة مرة أخرى.'
       );
     } finally {
@@ -182,6 +228,7 @@ export function CompanyPayrollExportSection({
         const monthKey = toMonthKey(dueDate);
         items.push({
           id: `${order.id}_salary`,
+          sourceType: 'order',
           orderId: order.id,
           installmentNumber: 1,
           isPaid: paidList.includes(1),
@@ -211,6 +258,7 @@ export function CompanyPayrollExportSection({
           const amount = splitAmounts[m - 1];
           items.push({
             id: `${order.id}_inst_${m}`,
+            sourceType: 'order',
             orderId: order.id,
             installmentNumber: slot,
             isPaid: paidList.includes(slot),
@@ -234,6 +282,85 @@ export function CompanyPayrollExportSection({
       }
     }
 
+    // Add active In-Store QR Credit Payments (redeemed / submitted / approved / paid_out)
+    for (const qr of effectiveQrPayments) {
+      if (qr.status === 'pending' || qr.status === 'cancelled') continue;
+      if (qr.paymentMethod !== 'salary' && qr.paymentMethod !== 'installment3') continue;
+
+      const ts = (qr.redeemedAt || qr.createdAt) as
+        | { toDate?: () => Date; seconds?: number }
+        | undefined;
+      const baseDate =
+        ts && typeof ts.toDate === 'function'
+          ? ts.toDate()
+          : ts && typeof ts.seconds === 'number'
+            ? new Date(ts.seconds * 1000)
+            : new Date();
+      const companyName = qr.companyName?.trim() || 'غير محدد';
+      const companyId = companyNameToId(companyName);
+      const statusLabel = QR_CREDIT_STATUS_META[qr.status]?.labelAr ?? qr.status;
+      const paidList = Array.isArray(qr.paidInstallments) ? qr.paidInstallments : [];
+      const shopTag = qr.merchantShopName ? `شراء QR — ${qr.merchantShopName}` : 'شراء QR من محل متعاقد';
+      const refNo = qr.invoiceNumber ? `${qr.voucherCode} (#${qr.invoiceNumber})` : qr.voucherCode;
+
+      if (qr.paymentMethod === 'salary') {
+        const dueDate = new Date(baseDate.getFullYear(), baseDate.getMonth() + 1, 1);
+        const monthKey = toMonthKey(dueDate);
+        items.push({
+          id: `qr_${qr.id}_salary`,
+          sourceType: 'qr_credit',
+          qrPaymentId: qr.id,
+          installmentNumber: 1,
+          isPaid: paidList.includes(1),
+          monthKey,
+          monthLabel: monthKeyToLabel(monthKey),
+          dueDate,
+          companyName,
+          companyId,
+          customerName: qr.customerName,
+          phone: qr.customerPhone,
+          email: qr.customerEmail || '',
+          orderNumber: refNo,
+          orderDate: baseDate,
+          orderStatusLabel: statusLabel,
+          paymentMethod: 'salary',
+          paymentMethodLabel: `${shopTag} (عند المرتب)`,
+          installmentLabel: 'دفعة كاملة عند المرتب',
+          amount: Math.max(0, Math.round(qr.amount)),
+        });
+      } else {
+        const labels = ['القسط 1 من 3', 'القسط 2 من 3', 'القسط 3 من 3'];
+        const splitAmounts = computeInstallment3Split(qr.amount, qr.monthlyInstallment);
+        for (let m = 1; m <= 3; m++) {
+          const slot = m as 1 | 2 | 3;
+          const dueDate = new Date(baseDate.getFullYear(), baseDate.getMonth() + m, 1);
+          const monthKey = toMonthKey(dueDate);
+          items.push({
+            id: `qr_${qr.id}_inst_${m}`,
+            sourceType: 'qr_credit',
+            qrPaymentId: qr.id,
+            installmentNumber: slot,
+            isPaid: paidList.includes(slot),
+            monthKey,
+            monthLabel: monthKeyToLabel(monthKey),
+            dueDate,
+            companyName,
+            companyId,
+            customerName: qr.customerName,
+            phone: qr.customerPhone,
+            email: qr.customerEmail || '',
+            orderNumber: refNo,
+            orderDate: baseDate,
+            orderStatusLabel: statusLabel,
+            paymentMethod: 'installment3',
+            paymentMethodLabel: `${shopTag} (3 شهور)`,
+            installmentLabel: labels[m - 1],
+            amount: splitAmounts[m - 1],
+          });
+        }
+      }
+    }
+
     // Add active Sanad Gameya monthly shares (10 months schedule from creation date)
     for (const sub of gameyaSubscriptions) {
       if (sub.status !== 'approved' && sub.status !== 'paid_out') continue;
@@ -249,6 +376,7 @@ export function CompanyPayrollExportSection({
         const monthKey = toMonthKey(dueDate);
         items.push({
           id: `${sub.id}_gam_${m}`,
+          sourceType: 'gameya',
           monthKey,
           monthLabel: monthKeyToLabel(monthKey),
           dueDate,
@@ -274,7 +402,7 @@ export function CompanyPayrollExportSection({
         a.customerName.localeCompare(b.customerName, 'ar') ||
         b.orderDate.getTime() - a.orderDate.getTime()
     );
-  }, [orders, gameyaSubscriptions]);
+  }, [orders, effectiveQrPayments, gameyaSubscriptions]);
 
   // Available months dropdown (always includes current month + next 3 months + any historical months in data)
   const availableMonths = useMemo(() => {
@@ -704,7 +832,7 @@ export function CompanyPayrollExportSection({
                         })
                       );
                       const canRecordRepayment = Boolean(
-                        recorderUid && item.orderId && item.installmentNumber
+                        recorderUid && (item.orderId || item.qrPaymentId) && item.installmentNumber
                       );
                       return (
                         <tr
@@ -722,7 +850,14 @@ export function CompanyPayrollExportSection({
                             {item.phone}
                           </td>
                           <td className="py-2.5 px-3 font-mono-nums font-semibold text-[#13202C]">
-                            {item.orderNumber}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span>{item.orderNumber}</span>
+                              {item.sourceType === 'qr_credit' && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#D81B60]/10 text-[#D81B60] text-[10px] font-bold">
+                                  QR محل
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="py-2.5 px-3 text-slate-600 whitespace-nowrap">
                             {item.monthLabel}

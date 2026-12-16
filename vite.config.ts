@@ -16,6 +16,7 @@ export default defineConfig(({ mode }) => {
       tailwindcss(),
     ],
     resolve: {
+      dedupe: ['react', 'react-dom'],
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),
         'lucide-react': path.resolve(import.meta.dirname, 'src/lib/lucide-icons.tsx'),
@@ -24,6 +25,27 @@ export default defineConfig(({ mode }) => {
         'firebase/firestore': '@firebase/firestore',
         'firebase/storage': '@firebase/storage',
       },
+    },
+    optimizeDeps: {
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
+        'jsqr',
+        'qrcode',
+        'motion/react',
+        '@vis.gl/react-google-maps',
+        '@firebase/app',
+        '@firebase/auth',
+        '@firebase/firestore',
+        '@firebase/storage',
+        '@capacitor/core',
+        '@capacitor/app',
+        '@capacitor/status-bar',
+        '@capacitor/splash-screen',
+      ],
     },
     build: {
       target: 'es2020',

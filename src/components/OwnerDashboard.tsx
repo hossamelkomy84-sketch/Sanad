@@ -125,6 +125,7 @@ import { MonthlySettlementReportModal } from './MonthlySettlementReportModal';
 import { StaffOperationsHubPanel } from './StaffOperationsHubPanel';
 import { AdminAuditAndKpisPanel } from './AdminAuditAndKpisPanel';
 import { SupervisorPaymentAccountsBar } from './supervisor/SupervisorTransferReviewPanel';
+import { RainAlertToggleButton } from './RainWeatherOverlay';
 
 interface OwnerDashboardProps {
   ownerUid: string;
@@ -2305,6 +2306,12 @@ export function OwnerDashboard({
         </div>
 
         <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          <RainAlertToggleButton
+            actorUid={ownerUid}
+            actorName={userDisplayName || (isFinancialOwner ? 'صاحب الموقع' : 'المدير التنفيذي')}
+            actorRole={isFinancialOwner ? 'المالك' : 'المدير التنفيذي'}
+          />
+
           {activeSection !== 'overview' && (
             <button
               type="button"

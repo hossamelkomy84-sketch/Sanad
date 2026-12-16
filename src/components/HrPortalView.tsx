@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection,
   doc,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -33,6 +34,7 @@ import {
   GameyaSubscription,
   HrRepresentative,
   Order,
+  QrCreditPayment,
 } from '../types';
 import { formatEGP } from '../utils/pricing';
 import {
@@ -62,6 +64,7 @@ export function HrPortalView({
   const [previewHrId, setPreviewHrId] = useState<string>('');
 
   const [companyOrders, setCompanyOrders] = useState<Order[]>([]);
+  const [companyQrPayments, setCompanyQrPayments] = useState<QrCreditPayment[]>([]);
   const [companyGameyas, setCompanyGameyas] = useState<GameyaSubscription[]>([]);
   const [companyVerifications, setCompanyVerifications] = useState<EmployeeVerification[]>([]);
   const [companyLimitDoc, setCompanyLimitDoc] = useState<CompanyLimit | null>(null);
@@ -119,6 +122,7 @@ export function HrPortalView({
   useEffect(() => {
     if (!activeCompanyName) {
       setCompanyOrders([]);
+      setCompanyQrPayments([]);
       setCompanyGameyas([]);
       setCompanyVerifications([]);
       setCompanyLimitDoc(null);
@@ -131,6 +135,24 @@ export function HrPortalView({
         setCompanyOrders(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Order, 'id'>) })));
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'orders')
+    );
+
+    const unsubQrPayments = onSnapshot(
+      query(
+        collection(db, 'qrCreditPayments'),
+        where('companyName', '==', activeCompanyName),
+        limit(200)
+      ),
+      (snap) => {
+        setCompanyQrPayments(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<QrCreditPayment, 'id'>) }))
+        );
+      },
+      (err) => {
+        if (err.code !== 'permission-denied') {
+          handleFirestoreError(err, OperationType.LIST, 'qrCreditPayments');
+        }
+      }
     );
 
     const unsubGameyas = onSnapshot(
@@ -178,6 +200,7 @@ export function HrPortalView({
 
     return () => {
       unsubOrders();
+      unsubQrPayments();
       unsubGameyas();
       unsubVers();
       unsubLimit();
@@ -195,6 +218,9 @@ export function HrPortalView({
     const activeDeferredOrders = companyOrders.filter(
       (o) => o.status !== 'cancelled' && (o.paymentMethod === 'salary' || o.paymentMethod === 'installment3')
     );
+    const activeQrCount = companyQrPayments.filter(
+      (q) => q.status !== 'pending' && q.status !== 'cancelled'
+    ).length;
     const activeGameyasCount = companyGameyas.filter(
       (g) => g.status === 'approved' || g.status === 'paid_out'
     ).length;
@@ -203,10 +229,11 @@ export function HrPortalView({
       verifiedCount,
       pendingCount,
       activeDeferredOrdersCount: activeDeferredOrders.length,
+      activeQrCount,
       activeGameyasCount,
       creditLimit: companyLimitDoc?.monthlyLimitEgp ?? DEFAULT_MONTHLY_CREDIT_LIMIT_EGP,
     };
-  }, [companyVerifications, companyOrders, companyGameyas, companyLimitDoc]);
+  }, [companyVerifications, companyOrders, companyQrPayments, companyGameyas, companyLimitDoc]);
 
   const filteredVerifications = useMemo(() => {
     if (verFilter === 'all') return companyVerifications;
@@ -397,10 +424,10 @@ export function HrPortalView({
             <Users className="w-4 h-4 text-[#13202C]" />
           </div>
           <div className="font-mono-nums text-2xl font-extrabold text-[#13202C] mt-1">
-            {stats.activeDeferredOrdersCount + stats.activeGameyasCount}
+            {stats.activeDeferredOrdersCount + stats.activeQrCount + stats.activeGameyasCount}
           </div>
           <div className="text-[11px] text-slate-500 mt-0.5">
-            {stats.activeDeferredOrdersCount} طلب آجل · {stats.activeGameyasCount} سند جمعية
+            {stats.activeDeferredOrdersCount} طلب متجر · {stats.activeQrCount} شراء QR · {stats.activeGameyasCount} جمعية
           </div>
         </div>
       </div>
@@ -469,11 +496,12 @@ export function HrPortalView({
       {activeTab === 'payroll' && (
         <CompanyPayrollExportSection
           orders={companyOrders}
+          qrCreditPayments={companyQrPayments}
           gameyaSubscriptions={companyGameyas}
           companyLimits={companyLimitsMap}
           recorderUid={userUid}
-          headingTitle={`كشف خصم المرتبات والأقساط الشهرية — ${activeHr.companyName}`}
-          headingSubtitle="تقرير مخصص وحصري لموظفي شركتك فقط بجميع الاستقطاعات الشهرية (الدفع عند المرتب + أقساط 3 شهور + اشتراكات سند جمعية) جاهز للتصدير بصيغة Excel أو الطباعة وتأكيد سداد الأقساط لتجديد حد الموظف تلقائياً."
+          headingTitle={`كشف خصم المرتبات والأقساط ومشتريات QR — ${activeHr.companyName}`}
+          headingSubtitle="تقرير مخصص وحصري لموظفي شركتك فقط بجميع الاستقطاعات الشهرية (طلبات المتجر + مشتريات المحلات بكود QR + أقساط 3 شهور + اشتراكات سند جمعية) جاهز للتصدير بصيغة Excel أو الطباعة وتأكيد سداد الأقساط لتجديد حد الموظف تلقائياً."
         />
       )}
 

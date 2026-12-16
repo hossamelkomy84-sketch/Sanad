@@ -44,16 +44,19 @@ import {
   type Order,
   type Product,
   type ProductCost,
+  type QrCreditPayment,
   type RoadsideRequest,
   type Supervisor,
   type WaterTankerRequest,
 } from '../types';
 import { logAdminAction } from '../utils/adminAuditLog';
 import { downloadArabicCsv } from '../utils/exportUtils';
+import { computeQrCommissionBreakdown } from '../utils/qrCreditHelpers';
 import { CompanyPayrollExportSection } from './CompanyPayrollExportSection';
 import { MerchantSettlementsSection } from './MerchantSettlementsSection';
 import { StaffLeaveRequestModal } from './StaffLeaveRequestModal';
 import { StaffShiftStatusBar } from './StaffShiftStatusBar';
+import { SupervisorQrSettlementsPanel } from './SupervisorQrSettlementsPanel';
 
 interface CfoDashboardViewProps {
   userUid: string;
@@ -97,7 +100,7 @@ export function CfoDashboardView({
   onOpenAppProfits,
   onBackToStore,
 }: CfoDashboardViewProps) {
-  const [activeTab, setActiveTab] = useState<'pnl' | 'ledger' | 'settlements' | 'payroll' | 'costs'>('pnl');
+  const [activeTab, setActiveTab] = useState<'pnl' | 'ledger' | 'settlements' | 'qr_settlements' | 'payroll' | 'costs'>('pnl');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [recordCap, setRecordCap] = useState<number>(300);
@@ -108,6 +111,7 @@ export function CfoDashboardView({
   const [merchants, setMerchants] = useState<Merchant[]>([]);
   const [companyLimits, setCompanyLimits] = useState<Record<string, CompanyLimit>>({});
   const [entries, setEntries] = useState<FinancialEntry[]>([]);
+  const [qrPayments, setQrPayments] = useState<QrCreditPayment[]>([]);
 
   // Service revenues/commissions collections
   const [errands, setErrands] = useState<ErrandDelivery[]>([]);
@@ -173,6 +177,7 @@ export function CfoDashboardView({
           cleaningList,
           laundryList,
           aptList,
+          qrList,
         ] = await Promise.all([
           safeFetch<Order>('orders', cap),
           safeFetch<Product>('products', Math.max(cap, 1000)),
@@ -190,6 +195,7 @@ export function CfoDashboardView({
           safeFetch<CleaningRequest>('cleaningRequests', cap),
           safeFetch<LaundryRequest>('laundryRequests', cap),
           safeFetch<ApartmentBooking>('apartmentBookings', cap),
+          safeFetch<QrCreditPayment>('qrCreditPayments', cap),
         ]);
 
         setOrders(ordList);
@@ -212,6 +218,7 @@ export function CfoDashboardView({
         setCleaningReqs(cleaningList);
         setLaundryReqs(laundryList);
         setApartmentBookings(aptList);
+        setQrPayments(qrList);
       } finally {
         setLoading(false);
         setRefreshing(false);
@@ -308,6 +315,36 @@ export function CfoDashboardView({
         return s + fee;
       }, 0);
 
+    const merchantPctMap: Record<string, number> = {};
+    merchants.forEach((m) => {
+      if (typeof m.qrCommissionPercent === 'number' && Number.isFinite(m.qrCommissionPercent)) {
+        merchantPctMap[m.id] = m.qrCommissionPercent;
+      }
+    });
+
+    let qrCreditComm = 0;
+    let qrCreditVolume = 0;
+    let qrPendingMerchantPayouts = 0;
+    let qrPaidOutMerchantNet = 0;
+    let qrActiveCount = 0;
+
+    for (const qp of qrPayments) {
+      if (qp.status === 'pending' || qp.status === 'cancelled') continue;
+      const pct =
+        typeof qp.commissionPercent === 'number' && Number.isFinite(qp.commissionPercent)
+          ? qp.commissionPercent
+          : merchantPctMap[qp.merchantId] ?? 0;
+      const bd = computeQrCommissionBreakdown(qp.amount, pct);
+      qrActiveCount += 1;
+      qrCreditVolume += bd.grossAmount;
+      qrCreditComm += bd.commissionAmountEgp;
+      if (qp.status === 'paid_out') {
+        qrPaidOutMerchantNet += bd.merchantNetPayoutEgp;
+      } else {
+        qrPendingMerchantPayouts += bd.merchantNetPayoutEgp;
+      }
+    }
+
     const servicesCommissionTotal =
       errandComm +
       intercityComm +
@@ -320,7 +357,8 @@ export function CfoDashboardView({
       homeCareComm +
       cleaningComm +
       laundryComm +
-      apartmentsComm;
+      apartmentsComm +
+      qrCreditComm;
 
     const extraRevenues = entries
       .filter((e) => e.entryType === 'revenue')
@@ -331,7 +369,7 @@ export function CfoDashboardView({
 
     const totalGrossIncome = storeGrossProfit + servicesCommissionTotal + extraRevenues;
     const netProfit = totalGrossIncome - operatingExpenses;
-    const totalTurnover = storeRevenue + servicesCommissionTotal + extraRevenues;
+    const totalTurnover = storeRevenue + qrCreditVolume + servicesCommissionTotal + extraRevenues;
 
     const expenseByCategory: Record<string, number> = {};
     entries
@@ -356,6 +394,11 @@ export function CfoDashboardView({
       cleaningComm,
       laundryComm,
       apartmentsComm,
+      qrCreditComm,
+      qrCreditVolume,
+      qrPendingMerchantPayouts,
+      qrPaidOutMerchantNet,
+      qrActiveCount,
       servicesCommissionTotal,
       extraRevenues,
       operatingExpenses,
@@ -367,6 +410,8 @@ export function CfoDashboardView({
   }, [
     orders,
     costsMap,
+    merchants,
+    qrPayments,
     errands,
     intercity,
     roadside,
@@ -601,6 +646,7 @@ export function CfoDashboardView({
             ['pnl', 'قائمة الدخل والأرباح والخسائر'],
             ['ledger', `المصروفات والإيرادات (${entries.length})`],
             ['settlements', 'تسويات التجار'],
+            ['qr_settlements', `تسويات كود QR (${pnl.qrActiveCount})`],
             ['payroll', 'كشوفات رواتب الشركات'],
             ['costs', 'أسعار الجملة وتكلفة المنتجات'],
           ] as const
@@ -705,6 +751,14 @@ export function CfoDashboardView({
                       {pnl.apartmentsComm.toLocaleString('ar-EG')} ج.م
                     </span>
                   </div>
+                  <div className="px-5 py-3 flex justify-between bg-amber-50/40">
+                    <span className="text-slate-800 font-semibold">
+                      (+) عمولات الدفع الائتماني بالمحلات (QR) ({pnl.qrActiveCount} عملية)
+                    </span>
+                    <span className="font-mono font-bold tabular-nums text-amber-800">
+                      {pnl.qrCreditComm.toLocaleString('ar-EG')} ج.م
+                    </span>
+                  </div>
                   <div className="px-5 py-3 flex justify-between">
                     <span className="text-slate-700">(+) إيرادات إضافية مسجلة بالدفتر</span>
                     <span className="font-mono tabular-nums text-emerald-700">
@@ -726,37 +780,79 @@ export function CfoDashboardView({
                 </div>
               </div>
 
-              <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
-                <h2 className="text-base font-bold text-slate-900">توزيع المصروفات التشغيلية حسب البند</h2>
-                {Object.keys(pnl.expenseByCategory).length === 0 ? (
-                  <p className="text-xs text-slate-500 py-6 text-center">
-                    لم يتم تسجيل أي مصروفات تشغيلية في الدفتر المالي حتى الآن.
-                  </p>
-                ) : (
-                  <div className="space-y-3">
-                    {Object.entries(pnl.expenseByCategory).map(([cat, total]) => {
-                      const pct = pnl.operatingExpenses > 0 ? Math.round((total / pnl.operatingExpenses) * 100) : 0;
-                      return (
-                        <div key={cat} className="space-y-1">
-                          <div className="flex justify-between text-xs font-semibold">
-                            <span className="text-slate-800">
-                              {FINANCIAL_ENTRY_CATEGORY_LABELS[cat as FinancialEntryCategory] || cat}
-                            </span>
-                            <span className="font-mono tabular-nums text-slate-900">
-                              {total.toLocaleString('ar-EG')} ج.م ({pct}%)
-                            </span>
-                          </div>
-                          <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
-                            <div
-                              className="h-full bg-rose-600 rounded-full"
-                              style={{ width: `${Math.min(100, pct)}%` }}
-                            />
-                          </div>
-                        </div>
-                      );
-                    })}
+              <div className="lg:col-span-5 space-y-4">
+                {/* QR Credit Merchant Settlement Position */}
+                <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-base font-bold text-slate-900">موقف تسويات الدفع الائتماني (QR)</h2>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('qr_settlements')}
+                      className="text-xs font-bold text-amber-700 hover:underline"
+                    >
+                      إدارة التحويلات ←
+                    </button>
                   </div>
-                )}
+                  <div className="grid grid-cols-2 gap-2.5 text-xs">
+                    <div className="rounded-xl bg-slate-50 border border-slate-200 p-3">
+                      <div className="text-slate-500">حجم مشتريات QR</div>
+                      <div className="text-base font-black text-slate-900 mt-0.5 tabular-nums">
+                        {pnl.qrCreditVolume.toLocaleString('ar-EG')} ج.م
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-amber-50 border border-amber-200 p-3">
+                      <div className="text-amber-800">صافي عمولة سند</div>
+                      <div className="text-base font-black text-amber-950 mt-0.5 tabular-nums">
+                        {pnl.qrCreditComm.toLocaleString('ar-EG')} ج.م
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-rose-50 border border-rose-200 p-3">
+                      <div className="text-rose-800">مستحقات معلقة للتجار</div>
+                      <div className="text-base font-black text-rose-900 mt-0.5 tabular-nums">
+                        {pnl.qrPendingMerchantPayouts.toLocaleString('ar-EG')} ج.م
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3">
+                      <div className="text-emerald-800">تم تحويله للتجار</div>
+                      <div className="text-base font-black text-emerald-900 mt-0.5 tabular-nums">
+                        {pnl.qrPaidOutMerchantNet.toLocaleString('ar-EG')} ج.م
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
+                  <h2 className="text-base font-bold text-slate-900">توزيع المصروفات التشغيلية حسب البند</h2>
+                  {Object.keys(pnl.expenseByCategory).length === 0 ? (
+                    <p className="text-xs text-slate-500 py-6 text-center">
+                      لم يتم تسجيل أي مصروفات تشغيلية في الدفتر المالي حتى الآن.
+                    </p>
+                  ) : (
+                    <div className="space-y-3">
+                      {Object.entries(pnl.expenseByCategory).map(([cat, total]) => {
+                        const pct = pnl.operatingExpenses > 0 ? Math.round((total / pnl.operatingExpenses) * 100) : 0;
+                        return (
+                          <div key={cat} className="space-y-1">
+                            <div className="flex justify-between text-xs font-semibold">
+                              <span className="text-slate-800">
+                                {FINANCIAL_ENTRY_CATEGORY_LABELS[cat as FinancialEntryCategory] || cat}
+                              </span>
+                              <span className="font-mono tabular-nums text-slate-900">
+                                {total.toLocaleString('ar-EG')} ج.م ({pct}%)
+                              </span>
+                            </div>
+                            <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                              <div
+                                className="h-full bg-rose-600 rounded-full"
+                                style={{ width: `${Math.min(100, pct)}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           )}
@@ -931,10 +1027,20 @@ export function CfoDashboardView({
             <MerchantSettlementsSection orders={orders} merchants={merchants} products={products} />
           )}
 
+          {/* Tab 3b: QR Credit Merchant Settlements */}
+          {activeTab === 'qr_settlements' && (
+            <SupervisorQrSettlementsPanel
+              userUid={userUid}
+              userDisplayName={staffProfile?.name || userDisplayName || 'المدير المالي'}
+              canManagePayouts={true}
+            />
+          )}
+
           {/* Tab 4: Company Payroll Collection */}
           {activeTab === 'payroll' && (
             <CompanyPayrollExportSection
               orders={orders}
+              qrCreditPayments={qrPayments}
               companyLimits={companyLimits}
               recorderUid={userUid}
             />

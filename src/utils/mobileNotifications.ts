@@ -63,6 +63,7 @@ export interface BackgroundNotificationSyncPayload {
     message: string;
     category: string;
     productId?: string;
+    targetServicePage?: string;
   }>;
   abandonedCart?: {
     dueAtMs: number;
@@ -363,7 +364,10 @@ export function getNotificationPermissionState(): MobileNotificationPermission {
  * (required on Android Chrome & installed Home Screen PWAs), with safe desktop fallback.
  */
 export async function showMobileOfferNotification(
-  promo: Pick<PromotionNotification, 'id' | 'title' | 'message' | 'discountLabel' | 'category' | 'productId'>
+  promo: Pick<
+    PromotionNotification,
+    'id' | 'title' | 'message' | 'discountLabel' | 'category' | 'productId' | 'targetServicePage'
+  >
 ): Promise<boolean> {
   if (typeof window === 'undefined' || !('Notification' in window)) {
     return false;
@@ -376,9 +380,18 @@ export async function showMobileOfferNotification(
     return false;
   }
 
+  const servicePage = promo.targetServicePage?.trim() || '';
   const title = `سند · ${promo.discountLabel} — ${promo.title}`;
-  const targetUrl =
-    promo.category && promo.category !== 'all' ? `/#/category/${promo.category}` : '/';
+  const targetUrl = servicePage
+    ? `/#/${servicePage}`
+    : promo.category && promo.category !== 'all'
+      ? `/#/category/${promo.category}`
+      : '/';
+  const fallbackHash = servicePage
+    ? `#/${servicePage}`
+    : promo.category && promo.category !== 'all'
+      ? `#/category/${promo.category}`
+      : undefined;
 
   const options: ExtendedNotificationOptions = {
     body: promo.message,
@@ -392,18 +405,19 @@ export async function showMobileOfferNotification(
     timestamp: Date.now(),
     vibrate: [200, 80, 200],
     actions: [
-      { action: 'open', title: 'تصفح العرض' },
+      { action: 'open', title: servicePage ? 'استكشف الخدمة' : 'تصفح العرض' },
       { action: 'dismiss', title: 'إغلاق' },
     ],
     data: {
       promoId: promo.id,
       category: promo.category || 'all',
       productId: promo.productId || '',
+      targetServicePage: servicePage,
       url: targetUrl,
     },
   };
 
-  return dispatchBrowserNotification(title, options);
+  return dispatchBrowserNotification(title, options, fallbackHash);
 }
 
 export async function sendTestMobileOfferNotification(
@@ -417,11 +431,13 @@ export async function sendTestMobileOfferNotification(
   }
   return showMobileOfferNotification({
     id: `welcome-${Date.now()}`,
-    discountLabel: 'عروض سند',
-    title: 'تم تفعيل تنبيهات العروض والخصومات على هاتفك',
-    message: 'ستصلك الآن إشعارات فورية على الموبايل فور نزول أي عرض أو خصم جديد في متجر سند.',
+    discountLabel: 'عروض وخدمات سند',
+    title: 'تم تفعيل تنبيهات العروض وخدمات سند على هاتفك',
+    message:
+      'ستصلك الآن إشعارات فورية على الموبايل بأحدث عروض المتجر وأقوى خدمات سند اليومية فور نزولها.',
     category: 'all',
     productId: '',
+    targetServicePage: '',
   });
 }
 

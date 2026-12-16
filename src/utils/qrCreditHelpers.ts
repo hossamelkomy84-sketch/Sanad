@@ -73,17 +73,34 @@ export function parseQrVoucherInput(rawInput: string): {
   return null;
 }
 
-export function formatQrTimestampAr(ts: unknown): string {
-  if (!ts) return '—';
-  let date: Date | null = null;
+export function getQrTimestampMs(ts: unknown): number {
+  if (!ts) return 0;
   if (typeof ts === 'object' && ts !== null && 'toDate' in ts && typeof (ts as { toDate: () => Date }).toDate === 'function') {
-    date = (ts as { toDate: () => Date }).toDate();
-  } else if (typeof ts === 'object' && ts !== null && 'seconds' in ts && typeof (ts as { seconds: number }).seconds === 'number') {
-    date = new Date((ts as { seconds: number }).seconds * 1000);
-  } else if (typeof ts === 'number' && Number.isFinite(ts)) {
-    date = new Date(ts);
+    const ms = (ts as { toDate: () => Date }).toDate().getTime();
+    return Number.isFinite(ms) ? ms : 0;
   }
-  if (!date || Number.isNaN(date.getTime())) return '—';
+  if (typeof ts === 'object' && ts !== null && 'seconds' in ts && typeof (ts as { seconds: number }).seconds === 'number') {
+    return (ts as { seconds: number }).seconds * 1000;
+  }
+  if (typeof ts === 'number' && Number.isFinite(ts)) {
+    return ts;
+  }
+  return 0;
+}
+
+export function getQrMonthKey(ts: unknown): string {
+  const ms = getQrTimestampMs(ts);
+  if (!ms) return '';
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+export function formatQrTimestampAr(ts: unknown): string {
+  const ms = getQrTimestampMs(ts);
+  if (!ms) return '—';
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) return '—';
   return date.toLocaleString('ar-EG', {
     day: 'numeric',
     month: 'short',
@@ -99,3 +116,90 @@ export function formatCountdownMmSs(remainingMs: number): string {
   const secs = safeSec % 60;
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
+
+export interface QrCommissionBreakdown {
+  grossAmount: number;
+  commissionPercent: number;
+  commissionAmountEgp: number;
+  merchantNetPayoutEgp: number;
+}
+
+/**
+ * Computes Sanad's platform commission and the exact net payout due to the merchant
+ * for an in-store QR credit transaction.
+ */
+export function computeQrCommissionBreakdown(
+  grossAmountInput: number,
+  commissionPercentInput?: number | null
+): QrCommissionBreakdown {
+  const grossAmount = Math.max(0, Math.round(Number(grossAmountInput) || 0));
+  const rawPct = Number(commissionPercentInput);
+  const clampedPct = Number.isFinite(rawPct) ? Math.min(50, Math.max(0, rawPct)) : 0;
+  const commissionPercent = Math.round(clampedPct * 100) / 100;
+  const commissionAmountEgp = Math.round((grossAmount * commissionPercent) / 100);
+  const merchantNetPayoutEgp = Math.max(0, grossAmount - commissionAmountEgp);
+  return {
+    grossAmount,
+    commissionPercent,
+    commissionAmountEgp,
+    merchantNetPayoutEgp,
+  };
+}
+
+/**
+ * Plays a crisp, non-blocking POS scanner tone (via Web Audio API) and light haptic pulse
+ * when scanning a customer QR voucher or confirming a credit deduction.
+ */
+export function playPosBeep(kind: 'scan' | 'success' | 'error' = 'scan'): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      if (kind === 'scan') navigator.vibrate(40);
+      else if (kind === 'success') navigator.vibrate([50, 40, 80]);
+      else navigator.vibrate([70, 50, 70]);
+    }
+  } catch {
+    // Ignore unsupported vibration APIs
+  }
+
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+
+    const scheduleTone = (freq: number, startOffset: number, durationSec: number, gainPeak: number) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = kind === 'error' ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, now + startOffset);
+      gain.gain.setValueAtTime(0.0001, now + startOffset);
+      gain.gain.exponentialRampToValueAtTime(gainPeak, now + startOffset + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + durationSec);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + startOffset);
+      osc.stop(now + startOffset + durationSec + 0.02);
+    };
+
+    if (kind === 'scan') {
+      scheduleTone(1240, 0, 0.09, 0.16);
+    } else if (kind === 'success') {
+      scheduleTone(880, 0, 0.09, 0.16);
+      scheduleTone(1320, 0.095, 0.14, 0.18);
+    } else {
+      scheduleTone(310, 0, 0.12, 0.15);
+      scheduleTone(240, 0.13, 0.14, 0.15);
+    }
+
+    window.setTimeout(() => {
+      void ctx.close().catch(() => {});
+    }, 450);
+  } catch {
+    // Ignore autoplay / audio context restrictions
+  }
+}
+
+

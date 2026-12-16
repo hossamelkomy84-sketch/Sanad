@@ -22,6 +22,7 @@ import {
   Copy,
   CreditCard,
   Loader2,
+  Printer,
   QrCode,
   Receipt,
   RefreshCw,
@@ -29,6 +30,7 @@ import {
   Sparkles,
   Store,
   Wallet,
+  X,
   XCircle,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
@@ -104,6 +106,7 @@ export function QrCreditPaymentView({
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [copiedCode, setCopiedCode] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [receiptItem, setReceiptItem] = useState<QrCreditPayment | null>(null);
 
   const companyName = (
     userProfile?.companyName ||
@@ -138,28 +141,41 @@ export function QrCreditPaymentView({
     };
   }, [userUid, companyName]);
 
-  // Fetch approved partner stores list (from public storefront restaurants + merchants directory)
+  // Fetch ALL approved contracted partner stores (shops, restaurants & cafes) from publicPartners + restaurants
   useEffect(() => {
     let cancelled = false;
-    getDocs(query(collection(db, 'restaurants'), where('active', '==', true), limit(80)))
-      .then((snap) => {
-        if (cancelled) return;
-        const map = new Map<string, PartnerStoreOption>();
-        snap.docs.forEach((d) => {
+    Promise.all([
+      getDocs(query(collection(db, 'publicPartners'), where('active', '==', true), limit(150))).catch(
+        () => null
+      ),
+      getDocs(query(collection(db, 'restaurants'), where('active', '==', true), limit(80))).catch(
+        () => null
+      ),
+    ]).then(([partnersSnap, restaurantsSnap]) => {
+      if (cancelled) return;
+      const map = new Map<string, PartnerStoreOption>();
+      const ingest = (
+        docs: Array<{ id: string; data: () => Record<string, unknown> }> | undefined
+      ) => {
+        if (!docs) return;
+        docs.forEach((d) => {
           const data = d.data() as { merchantId?: string; name?: string; businessType?: string };
-          if (data.merchantId && data.name) {
-            map.set(data.merchantId, {
-              id: data.merchantId,
+          const id = data.merchantId || d.id;
+          if (id && data.name && !map.has(id)) {
+            map.set(id, {
+              id,
               shopName: data.name,
               merchantType: data.businessType,
             });
           }
         });
-        setPartnerStores(
-          Array.from(map.values()).sort((a, b) => a.shopName.localeCompare(b.shopName, 'ar'))
-        );
-      })
-      .catch(() => {});
+      };
+      ingest(partnersSnap?.docs);
+      ingest(restaurantsSnap?.docs);
+      setPartnerStores(
+        Array.from(map.values()).sort((a, b) => a.shopName.localeCompare(b.shopName, 'ar'))
+      );
+    });
     return () => {
       cancelled = true;
     };
@@ -643,13 +659,23 @@ export function QrCreditPaymentView({
                   </span>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setActiveVoucherId(null)}
-                className="px-6 py-2.5 rounded-xl bg-[#13202C] text-white font-bold text-sm hover:bg-slate-800 transition"
-              >
-                عملية دفع جديدة
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setReceiptItem(activeVoucher)}
+                  className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm transition"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>عرض وطباعة الإيصال الرقمي</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveVoucherId(null)}
+                  className="px-6 py-2.5 rounded-xl bg-[#13202C] text-white font-bold text-sm hover:bg-slate-800 transition"
+                >
+                  عملية دفع جديدة
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -898,20 +924,157 @@ export function QrCreditPaymentView({
                       </div>
                     </div>
 
-                    {isPendingNow && (
-                      <button
-                        type="button"
-                        onClick={() => setActiveVoucherId(item.id)}
-                        className="px-3.5 py-2 rounded-xl bg-amber-500 text-white text-xs font-bold hover:bg-amber-600 transition shrink-0"
-                      >
-                        عرض كود QR
-                      </button>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {isPendingNow && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveVoucherId(item.id)}
+                          className="px-3.5 py-2 rounded-xl bg-amber-500 text-white text-xs font-bold hover:bg-amber-600 transition"
+                        >
+                          عرض كود QR
+                        </button>
+                      )}
+                      {item.status !== 'pending' && (
+                        <button
+                          type="button"
+                          onClick={() => setReceiptItem(item)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold transition"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          <span>إيصال رقمي</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Printable Digital Receipt Modal */}
+      {receiptItem && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto print:static print:bg-white print:p-0"
+          onClick={() => setReceiptItem(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-3xl bg-white shadow-2xl overflow-hidden border border-slate-200 my-6 print:shadow-none print:border-slate-300"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-[#13202C] text-white px-6 py-5 flex items-start justify-between gap-3">
+              <div>
+                <div className="text-[11px] text-amber-300 font-bold">إيصال شراء رقمي موثّق · سند</div>
+                <h3 className="text-lg font-black mt-0.5">عملية دفع بالحد الائتماني (QR)</h3>
+                <div className="font-mono text-xs text-slate-300 mt-1" dir="ltr">
+                  {receiptItem.voucherCode}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReceiptItem(null)}
+                className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white print:hidden"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 text-sm">
+              <div className="text-center pb-4 border-b border-dashed border-slate-200">
+                <div className="text-xs text-slate-500">إجمالي مبلغ العملية</div>
+                <div className="text-3xl font-black text-slate-900 mt-1">
+                  {formatEGP(receiptItem.amount)}
+                </div>
+                <span
+                  className={`inline-block mt-2 text-xs font-bold px-3 py-1 rounded-full border ${
+                    (QR_CREDIT_STATUS_META[receiptItem.status] || QR_CREDIT_STATUS_META.redeemed).bgClass
+                  } ${
+                    (QR_CREDIT_STATUS_META[receiptItem.status] || QR_CREDIT_STATUS_META.redeemed).textClass
+                  }`}
+                >
+                  {(QR_CREDIT_STATUS_META[receiptItem.status] || QR_CREDIT_STATUS_META.redeemed).labelAr}
+                </span>
+              </div>
+
+              <div className="space-y-2.5 text-xs">
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">المحل المتعاقد:</span>
+                  <span className="font-bold text-slate-900">
+                    {receiptItem.merchantShopName || receiptItem.targetShopName || '—'}
+                  </span>
+                </div>
+                {receiptItem.invoiceNumber && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">رقم فاتورة المحل:</span>
+                    <span className="font-mono font-bold text-slate-900" dir="ltr">
+                      #{receiptItem.invoiceNumber}
+                    </span>
+                  </div>
+                )}
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">اسم العميل:</span>
+                  <span className="font-bold text-slate-900">{receiptItem.customerName}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">جهة العمل:</span>
+                  <span className="font-bold text-slate-900">{receiptItem.companyName}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">تاريخ ووقت العملية:</span>
+                  <span className="font-semibold text-slate-800">
+                    {formatQrTimestampAr(receiptItem.redeemedAt || receiptItem.createdAt)}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">نظام السداد:</span>
+                  <span className="font-bold text-slate-900">
+                    {receiptItem.paymentMethod === 'installment3'
+                      ? `تقسيط 3 شهور (${formatEGP(receiptItem.monthlyInstallment)} / شهر)`
+                      : 'دفعة واحدة عند المرتب'}
+                  </span>
+                </div>
+                {receiptItem.status !== 'cancelled' && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">حالة الأقساط المسددة:</span>
+                    <span className="font-bold text-emerald-700">
+                      {Array.isArray(receiptItem.paidInstallments) ? receiptItem.paidInstallments.length : 0} /{' '}
+                      {receiptItem.paymentMethod === 'installment3' ? 3 : 1}
+                    </span>
+                  </div>
+                )}
+                {receiptItem.customerNote && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">بيان المشتريات:</span>
+                    <span className="font-semibold text-slate-800">{receiptItem.customerNote}</span>
+                  </div>
+                )}
+                {receiptItem.status === 'cancelled' && receiptItem.supervisorReviewNote && (
+                  <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-rose-800 font-semibold">
+                    {receiptItem.supervisorReviewNote}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex gap-2 pt-3 border-t border-slate-100 print:hidden">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-[#13202C] hover:bg-slate-800 text-white font-bold text-xs transition"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>طباعة / حفظ PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReceiptItem(null)}
+                  className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs"
+                >
+                  إغلاق
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>

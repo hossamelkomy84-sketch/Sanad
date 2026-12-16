@@ -49,6 +49,7 @@ import {
   SavedWelcomeNotification,
   VerificationStatusNotificationItem,
 } from '../utils/mobileNotifications';
+import { getServiceMarketingMeta } from '../utils/autoPromoScheduler';
 
 interface PromoAnnouncementStripProps {
   promotions: PromotionNotification[];
@@ -76,25 +77,43 @@ export function PromoAnnouncementStrip({
   if (dismissed || promotions.length === 0) return null;
 
   const current = promotions[activeIdx % promotions.length];
+  const serviceMeta = getServiceMarketingMeta(current.targetServicePage);
+  const isServicePromo = Boolean(current.targetServicePage?.trim());
 
   return (
-    <div className="bg-[#13202C] text-white border-b border-white/10">
+    <div
+      className={`text-white border-b border-white/10 transition-colors ${
+        isServicePromo ? 'bg-gradient-to-l from-[#0E2A3A] via-[#13202C] to-[#123346]' : 'bg-[#13202C]'
+      }`}
+    >
       <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-9 flex items-center justify-between gap-3 text-xs">
         <button
           type="button"
           onClick={() => onSelectPromotion(current)}
           className="flex items-center gap-2 min-w-0 text-right hover:text-amber-200 transition-colors cursor-pointer"
         >
-          <Megaphone className="w-3.5 h-3.5 text-[#C86D24] shrink-0" />
-          <span className="font-semibold text-amber-300 whitespace-nowrap shrink-0">
+          {isServicePromo ? (
+            <Sparkles className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+          ) : (
+            <Megaphone className="w-3.5 h-3.5 text-[#C86D24] shrink-0" />
+          )}
+          <span
+            className={`font-semibold whitespace-nowrap shrink-0 ${
+              isServicePromo ? 'text-sky-300' : 'text-amber-300'
+            }`}
+          >
             {current.discountLabel}
           </span>
           <span aria-hidden="true" className="text-slate-500 shrink-0">
             ·
           </span>
           <span className="truncate">{current.title}</span>
-          <span className="hidden sm:inline-flex items-center gap-0.5 text-amber-300 font-semibold whitespace-nowrap shrink-0 mr-1">
-            <span>تصفح العرض</span>
+          <span
+            className={`hidden sm:inline-flex items-center gap-0.5 font-semibold whitespace-nowrap shrink-0 mr-1 ${
+              isServicePromo ? 'text-sky-300' : 'text-amber-300'
+            }`}
+          >
+            <span>{serviceMeta ? serviceMeta.ctaLabel : isServicePromo ? 'استكشف الخدمة' : 'تصفح العرض'}</span>
             <ChevronLeft className="w-3.5 h-3.5" />
           </span>
         </button>
@@ -412,7 +431,7 @@ export function PromotionsDrawer({
                 <div className="flex items-center gap-1.5 min-w-0">
                   <Sparkles className="w-4 h-4 text-[#C86D24] shrink-0" />
                   <span className="text-xs font-extrabold text-[#13202C] truncate">
-                    تنبيهات العروض التلقائية كل 6 ساعات
+                    إشعارات العروض والخدمات التلقائية كل 6 ساعات
                   </span>
                 </div>
                 <button
@@ -440,7 +459,7 @@ export function PromotionsDrawer({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#C86D24] hover:bg-[#AE5D1D] text-white text-[11px] font-bold transition-colors cursor-pointer"
                 >
                   <Megaphone className="w-3.5 h-3.5" />
-                  <span>عرض إشعار ترويجي تشجيعي الآن</span>
+                  <span>عرض إشعار ترويجي للمنتجات والخدمات الآن</span>
                 </button>
               )}
             </div>
@@ -1404,6 +1423,9 @@ export function PromotionsDrawer({
                     day: 'numeric',
                   }) ?? 'عرض نشط';
 
+              const serviceMeta = getServiceMarketingMeta(promo.targetServicePage);
+              const isServicePromo = Boolean(promo.targetServicePage?.trim());
+
               return (
                 <button
                   key={promo.id}
@@ -1413,22 +1435,36 @@ export function PromotionsDrawer({
                     onClose();
                   }}
                   className={`w-full text-right p-5 transition-colors hover:bg-slate-50 cursor-pointer block ${
-                    isUnread ? 'bg-amber-50/40' : 'bg-white'
+                    isServicePromo
+                      ? isUnread
+                        ? 'bg-sky-50/55'
+                        : 'bg-white'
+                      : isUnread
+                        ? 'bg-amber-50/40'
+                        : 'bg-white'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2 text-[11px] mb-1.5">
-                    <div className="flex items-center gap-1.5 text-slate-500">
-                      <span className="font-bold text-[#C86D24]">{promo.discountLabel}</span>
+                    <div className="flex items-center gap-1.5 text-slate-500 min-w-0">
+                      <span
+                        className={`font-bold shrink-0 ${
+                          isServicePromo ? 'text-[#0369A1]' : 'text-[#C86D24]'
+                        }`}
+                      >
+                        {promo.discountLabel}
+                      </span>
                       <span aria-hidden="true">·</span>
-                      <span>
-                        {promo.category === 'all'
-                          ? 'جميع الأقسام'
-                          : getCategoryName(promo.category)}
+                      <span className="truncate">
+                        {isServicePromo
+                          ? serviceMeta?.serviceNameAr || 'خدمات سند'
+                          : promo.category === 'all'
+                            ? 'جميع الأقسام'
+                            : getCategoryName(promo.category)}
                       </span>
                     </div>
-                    <span className="text-slate-400 whitespace-nowrap">
+                    <span className="text-slate-400 whitespace-nowrap shrink-0">
                       {isUnread ? 'جديد · ' : ''}
-                      {dateLabel}
+                      {isServicePromo ? 'خدمة سند' : dateLabel}
                     </span>
                   </div>
 
@@ -1437,9 +1473,23 @@ export function PromotionsDrawer({
                   </div>
                   <p className="mt-1 text-xs text-slate-600 leading-relaxed">{promo.message}</p>
 
-                  <div className="mt-2.5 inline-flex items-center gap-1 text-xs font-semibold text-[#13202C]">
-                    <span>{promo.productId ? 'معاينة المنتج المشمول بالعرض' : 'تصفح القسم الآن'}</span>
-                    <ChevronLeft className="w-3.5 h-3.5 text-[#C86D24]" />
+                  <div
+                    className={`mt-2.5 inline-flex items-center gap-1 text-xs font-semibold ${
+                      isServicePromo ? 'text-[#0369A1]' : 'text-[#13202C]'
+                    }`}
+                  >
+                    <span>
+                      {isServicePromo
+                        ? serviceMeta?.ctaLabel || 'استكشف الخدمة الآن'
+                        : promo.productId
+                          ? 'معاينة المنتج المشمول بالعرض'
+                          : 'تصفح القسم الآن'}
+                    </span>
+                    <ChevronLeft
+                      className={`w-3.5 h-3.5 ${
+                        isServicePromo ? 'text-[#0369A1]' : 'text-[#C86D24]'
+                      }`}
+                    />
                   </div>
                 </button>
               );
@@ -1466,6 +1516,9 @@ export function LiveOfferToast({
   onDismiss,
   onOpenPromotion,
 }: LiveOfferToastProps) {
+  const serviceMeta = getServiceMarketingMeta(promotion?.targetServicePage);
+  const isServicePromo = Boolean(promotion?.targetServicePage?.trim());
+
   return (
     <AnimatePresence>
       {promotion && (
@@ -1476,23 +1529,37 @@ export function LiveOfferToast({
           transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
           role="status"
           aria-live="polite"
-          className="fixed bottom-24 md:bottom-5 left-4 right-4 sm:right-auto sm:left-5 z-40 max-w-sm sm:w-96 bg-[#13202C] text-white rounded-xl border border-amber-400/40 shadow-2xl p-4"
+          className={`fixed bottom-24 md:bottom-5 left-4 right-4 sm:right-auto sm:left-5 z-40 max-w-sm sm:w-96 text-white rounded-xl shadow-2xl p-4 border ${
+            isServicePromo
+              ? 'bg-gradient-to-br from-[#0F2942] via-[#133858] to-[#0E2438] border-sky-400/45'
+              : 'bg-[#13202C] border-amber-400/40'
+          }`}
         >
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-start gap-2.5 min-w-0">
-              <div className="w-9 h-9 rounded-lg bg-[#C86D24] text-white flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
-                <Tag className="w-4 h-4" />
+              <div
+                className={`w-9 h-9 rounded-lg text-white flex items-center justify-center shrink-0 mt-0.5 shadow-xs ${
+                  isServicePromo ? 'bg-sky-500' : 'bg-[#C86D24]'
+                }`}
+              >
+                {isServicePromo ? <Sparkles className="w-4 h-4" /> : <Tag className="w-4 h-4" />}
               </div>
               <div className="min-w-0">
-                <div className="text-[11px] font-bold text-amber-300">
-                  {promotion.id.startsWith('auto-6h-')
-                    ? `عرض سند التلقائي · ${promotion.discountLabel}`
-                    : `إشعار عرض جديد · ${promotion.discountLabel}`}
+                <div
+                  className={`text-[11px] font-bold ${
+                    isServicePromo ? 'text-sky-300' : 'text-amber-300'
+                  }`}
+                >
+                  {isServicePromo
+                    ? `خدمات سند المميزة · ${promotion.discountLabel}`
+                    : promotion.id.startsWith('auto-6h-')
+                      ? `عرض سند التلقائي · ${promotion.discountLabel}`
+                      : `إشعار عرض جديد · ${promotion.discountLabel}`}
                 </div>
                 <div className="font-display text-sm font-bold leading-snug mt-0.5">
                   {promotion.title}
                 </div>
-                <p className="text-xs text-slate-300 mt-1 line-clamp-2 leading-relaxed">
+                <p className="text-xs text-slate-200/90 mt-1 line-clamp-2 leading-relaxed">
                   {promotion.message}
                 </p>
                 <button
@@ -1501,9 +1568,17 @@ export function LiveOfferToast({
                     onOpenPromotion(promotion);
                     onDismiss();
                   }}
-                  className="mt-2.5 inline-flex items-center gap-1 text-xs font-bold text-amber-300 hover:text-amber-200 cursor-pointer"
+                  className={`mt-2.5 inline-flex items-center gap-1 text-xs font-bold cursor-pointer ${
+                    isServicePromo
+                      ? 'text-sky-300 hover:text-sky-200'
+                      : 'text-amber-300 hover:text-amber-200'
+                  }`}
                 >
-                  <span>عرض تفاصيل الخصم</span>
+                  <span>
+                    {isServicePromo
+                      ? serviceMeta?.ctaLabel || 'استكشف الخدمة الآن'
+                      : 'عرض تفاصيل الخصم'}
+                  </span>
                   <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
               </div>

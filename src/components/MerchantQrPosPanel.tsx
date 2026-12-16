@@ -14,9 +14,11 @@ import {
 } from 'firebase/firestore';
 import {
   AlertCircle,
+  AlertTriangle,
   Camera,
   CheckCircle2,
   Clock,
+  Download,
   FileCheck2,
   Image as ImageIcon,
   Loader2,
@@ -26,6 +28,8 @@ import {
   Send,
   ShieldCheck,
   Upload,
+  Volume2,
+  VolumeX,
   Wallet,
   X,
   XCircle,
@@ -40,11 +44,17 @@ import {
 } from '../types';
 import { formatEGP } from '../utils/pricing';
 import { compressImageFileToDataUrl } from '../utils/imageUpload';
+import { downloadArabicCsv } from '../utils/exportUtils';
 import {
+  computeQrCommissionBreakdown,
   formatCountdownMmSs,
   formatQrTimestampAr,
+  getQrMonthKey,
+  getQrTimestampMs,
   parseQrVoucherInput,
+  playPosBeep,
 } from '../utils/qrCreditHelpers';
+import { sendSanadNotification } from '../utils/sanadNotifications';
 
 interface MerchantQrPosPanelProps {
   userUid: string;
@@ -72,10 +82,39 @@ export function MerchantQrPosPanel({
   const [lookupLoading, setLookupLoading] = useState(false);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [scannedVoucher, setScannedVoucher] = useState<QrCreditPayment | null>(null);
+  const [duplicateConfirmed, setDuplicateConfirmed] = useState(false);
   const [redeeming, setRedeeming] = useState(false);
   const [redeemSuccess, setRedeemSuccess] = useState<string | null>(null);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('sanad_pos_sound_enabled') !== '0';
+    } catch {
+      return true;
+    }
+  });
+
+  const triggerPosBeep = useCallback(
+    (kind: 'scan' | 'success' | 'error') => {
+      if (soundEnabled) playPosBeep(kind);
+    },
+    [soundEnabled]
+  );
+
+  const toggleSoundEnabled = () => {
+    setSoundEnabled((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('sanad_pos_sound_enabled', next ? '1' : '0');
+      } catch {
+        // Ignore storage errors
+      }
+      if (next) playPosBeep('scan');
+      return next;
+    });
+  };
 
   const [merchantTransactions, setMerchantTransactions] = useState<QrCreditPayment[]>([]);
+  const [selectedMonth, setSelectedMonth] = useState<string>('all');
   const [loadingList, setLoadingList] = useState(true);
 
   // Invoice submission modal state
@@ -154,6 +193,7 @@ export function MerchantQrPosPanel({
       setRedeemSuccess(null);
       const parsed = parseQrVoucherInput(rawText);
       if (!parsed) {
+        triggerPosBeep('error');
         setLookupError('صيغة كود QR غير صالحة. يرجى مسح كود عميل سند أو كتابة الكود المكون من 8 حروف/أرقام.');
         return;
       }
@@ -162,11 +202,13 @@ export function MerchantQrPosPanel({
       try {
         const snap = await getDoc(doc(db, 'qrCreditPayments', parsed.voucherId));
         if (!snap.exists()) {
+          triggerPosBeep('error');
           setLookupError(`لم يتم العثور على عملية بالكود ${parsed.normalizedCode}. تأكد من الكود وحاول مجدداً.`);
           return;
         }
         const data = { id: snap.id, ...(snap.data() as Omit<QrCreditPayment, 'id'>) };
         if (data.status !== 'pending') {
+          triggerPosBeep('error');
           setLookupError(
             data.status === 'cancelled'
               ? 'هذا الكود تم إلغاؤه من العميل ولا يمكن خصمه.'
@@ -175,26 +217,31 @@ export function MerchantQrPosPanel({
           return;
         }
         if (Date.now() > data.expiresAtMs) {
+          triggerPosBeep('error');
           setLookupError('انتهت صلاحية هذا الكود (3 دقائق). اطلب من العميل إصدار كود جديد.');
           return;
         }
         if (data.targetMerchantId && data.targetMerchantId !== merchant.id) {
+          triggerPosBeep('error');
           setLookupError(
             `هذا الكود مخصص حصرياً لمحل «${data.targetShopName}» وليس لمحلك.`
           );
           return;
         }
+        triggerPosBeep('scan');
         setScannedVoucher(data);
+        setDuplicateConfirmed(false);
         setManualCode('');
         stopCamera();
       } catch (err) {
+        triggerPosBeep('error');
         handleFirestoreError(err, OperationType.GET, `qrCreditPayments/${parsed.voucherId}`);
         setLookupError('تعذر التحقق من الكود. تأكد أن حساب التاجر الخاص بك معتمد ومفعّل.');
       } finally {
         setLookupLoading(false);
       }
     },
-    [merchant.id, stopCamera]
+    [merchant.id, stopCamera, triggerPosBeep]
   );
 
   const startCameraScanner = async () => {
@@ -300,13 +347,56 @@ export function MerchantQrPosPanel({
     }
   };
 
+  const payoutPrefsStorageKey = `sanad_qr_payout_prefs_${merchant.id}`;
+
+  const getSavedMerchantPayoutDefaults = () => {
+    try {
+      const raw = window.localStorage.getItem(payoutPrefsStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          channel?: QrPayoutChannel;
+          account?: string;
+          accountName?: string;
+        };
+        if (parsed.account && parsed.account.trim().length >= 4) {
+          return {
+            channel: (parsed.channel && PAYOUT_CHANNELS.includes(parsed.channel)
+              ? parsed.channel
+              : 'vodafone_cash') as QrPayoutChannel,
+            account: parsed.account.trim(),
+            accountName: (parsed.accountName || '').trim(),
+          };
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    const lastWithAccount = merchantTransactions.find(
+      (t) => t.merchantPayoutAccount && t.merchantPayoutAccount.trim().length >= 4
+    );
+    if (lastWithAccount) {
+      return {
+        channel: (lastWithAccount.merchantPayoutChannel || 'vodafone_cash') as QrPayoutChannel,
+        account: lastWithAccount.merchantPayoutAccount,
+        accountName:
+          lastWithAccount.merchantPayoutAccountName || merchant.ownerName || merchant.shopName || '',
+      };
+    }
+    return {
+      channel: 'vodafone_cash' as QrPayoutChannel,
+      account: merchant.phone || '',
+      accountName: merchant.ownerName || merchant.shopName || '',
+    };
+  };
+
   const openInvoiceFormFor = (tx: QrCreditPayment) => {
+    const saved = getSavedMerchantPayoutDefaults();
     setInvoiceTarget(tx);
     setInvoiceNumber(tx.invoiceNumber || '');
     setInvoiceImageUrl(tx.invoiceImageUrl || '');
-    setPayoutChannel(tx.merchantPayoutChannel || 'vodafone_cash');
-    setPayoutAccount(tx.merchantPayoutAccount || merchant.phone || '');
-    setPayoutAccountName(tx.merchantPayoutAccountName || merchant.ownerName || merchant.shopName || '');
+    setPayoutChannel(tx.merchantPayoutChannel || saved.channel);
+    setPayoutAccount(tx.merchantPayoutAccount || saved.account);
+    setPayoutAccountName(tx.merchantPayoutAccountName || saved.accountName);
     setMerchantNote(tx.merchantNote || '');
     setInvoiceError(null);
   };
@@ -333,6 +423,7 @@ export function MerchantQrPosPanel({
         if (current.targetMerchantId && current.targetMerchantId !== merchant.id) {
           throw new Error('WRONG_MERCHANT');
         }
+        const breakdown = computeQrCommissionBreakdown(current.amount, merchant.qrCommissionPercent);
         tx.update(voucherRef, {
           status: 'redeemed',
           merchantId: merchant.id,
@@ -340,24 +431,49 @@ export function MerchantQrPosPanel({
           merchantOwnerName: (merchant.ownerName || merchant.shopName).slice(0, 120),
           merchantPhone: (merchant.phone || '').slice(0, 25),
           merchantEmail: (merchant.email || userEmail || '').slice(0, 160),
+          commissionPercent: breakdown.commissionPercent,
+          commissionAmountEgp: breakdown.commissionAmountEgp,
+          merchantNetPayoutEgp: breakdown.merchantNetPayoutEgp,
           redeemedByUid: userUid,
           redeemedAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
       });
 
+      const redeemedBreakdown = computeQrCommissionBreakdown(
+        scannedVoucher.amount,
+        merchant.qrCommissionPercent
+      );
       const redeemedCopy: QrCreditPayment = {
         ...scannedVoucher,
         status: 'redeemed',
         merchantId: merchant.id,
         merchantShopName: merchant.shopName,
+        commissionPercent: redeemedBreakdown.commissionPercent,
+        commissionAmountEgp: redeemedBreakdown.commissionAmountEgp,
+        merchantNetPayoutEgp: redeemedBreakdown.merchantNetPayoutEgp,
       };
+      void sendSanadNotification({
+        recipientUid: scannedVoucher.customerId,
+        senderUid: userUid,
+        category: 'system',
+        title: `تم خصم ${formatEGP(scannedVoucher.amount)} عبر كود QR`,
+        body: `تم تأكيد عملية الشراء لدى «${merchant.shopName}» بالكود ${scannedVoucher.voucherCode} وخصم المبلغ من حدك الائتماني المتاح.`,
+        targetPage: 'qr_credit_pay',
+        refId: scannedVoucher.id,
+      });
+      triggerPosBeep('success');
       setRedeemSuccess(
-        `تم خصم ${formatEGP(scannedVoucher.amount)} بنجاح من حساب العميل «${scannedVoucher.customerName}»! ارفع الآن صورة الفاتورة لإرسالها لمشرف المتجر وصرف مستحقاتك.`
+        `تم خصم ${formatEGP(scannedVoucher.amount)} بنجاح من حساب العميل «${scannedVoucher.customerName}»${
+          redeemedBreakdown.commissionPercent > 0
+            ? ` (صافي مستحقاتك للتحويل: ${formatEGP(redeemedBreakdown.merchantNetPayoutEgp)} بعد عمولة ${redeemedBreakdown.commissionPercent}%)`
+            : ''
+        }! ارفع الآن صورة الفاتورة لإرسالها لمشرف المتجر وصرف مستحقاتك.`
       );
       setScannedVoucher(null);
       openInvoiceFormFor(redeemedCopy);
     } catch (err) {
+      triggerPosBeep('error');
       const msg = err instanceof Error ? err.message : '';
       if (msg === 'ALREADY_USED') {
         setLookupError('تم خصم هذا الكود مسبقاً! لا يمكن إعادة استخدامه.');
@@ -425,6 +541,32 @@ export function MerchantQrPosPanel({
         invoiceSubmittedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      try {
+        window.localStorage.setItem(
+          payoutPrefsStorageKey,
+          JSON.stringify({
+            channel: payoutChannel,
+            account: cleanAccount.slice(0, 100),
+            accountName: payoutAccountName.trim().slice(0, 120),
+          })
+        );
+      } catch {
+        // Ignore storage quota errors
+      }
+      const invBreakdown = computeQrCommissionBreakdown(
+        invoiceTarget.amount,
+        invoiceTarget.commissionPercent ?? merchant.qrCommissionPercent
+      );
+      void sendSanadNotification({
+        recipientScope: 'store_ops',
+        senderUid: userUid,
+        category: 'system',
+        title: `فاتورة QR جديدة من «${merchant.shopName}»`,
+        body: `رفع التاجر فاتورة رقم #${cleanInvNo} بمبلغ ${formatEGP(invoiceTarget.amount)} (صافي للتحويل ${formatEGP(invBreakdown.merchantNetPayoutEgp)}) — بانتظار مراجعة المشرف واعتماد التحويل.`,
+        targetPage: 'supervisor',
+        targetTab: 'qr_settlements',
+        refId: invoiceTarget.id,
+      });
       setInvoiceTarget(null);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `qrCreditPayments/${invoiceTarget.id}`);
@@ -434,6 +576,82 @@ export function MerchantQrPosPanel({
     }
   };
 
+  // Duplicate-charge guard: detect same customer + same amount redeemed within last 10 minutes
+  const recentDuplicateMatch = useMemo(() => {
+    if (!scannedVoucher) return null;
+    const now = Date.now();
+    const TEN_MIN_MS = 10 * 60 * 1000;
+    for (const tx of merchantTransactions) {
+      if (tx.id === scannedVoucher.id || tx.status === 'cancelled') continue;
+      if (tx.customerId !== scannedVoucher.customerId || tx.amount !== scannedVoucher.amount) continue;
+      const txMs = getQrTimestampMs(tx.redeemedAt || tx.createdAt);
+      if (txMs > 0 && now - txMs <= TEN_MIN_MS) {
+        return {
+          voucherCode: tx.voucherCode,
+          minutesAgo: Math.max(1, Math.round((now - txMs) / 60000)),
+        };
+      }
+    }
+    return null;
+  }, [scannedVoucher, merchantTransactions]);
+
+  const monthOptions = useMemo(() => {
+    const set = new Set<string>();
+    merchantTransactions.forEach((tx) => {
+      const mk = getQrMonthKey(tx.redeemedAt || tx.createdAt);
+      if (mk) set.add(mk);
+    });
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [merchantTransactions]);
+
+  const filteredTransactions = useMemo(() => {
+    if (selectedMonth === 'all') return merchantTransactions;
+    return merchantTransactions.filter(
+      (tx) => getQrMonthKey(tx.redeemedAt || tx.createdAt) === selectedMonth
+    );
+  }, [merchantTransactions, selectedMonth]);
+
+  const handleExportMerchantCsv = () => {
+    const headers = [
+      'كود العملية',
+      'التاريخ',
+      'الحالة',
+      'اسم العميل',
+      'الشركة',
+      'رقم الفاتورة',
+      'إجمالي المبلغ (ج.م)',
+      'نسبة عمولة سند %',
+      'عمولة سند (ج.م)',
+      'صافي المستحق للمحل (ج.م)',
+      'وسيلة التحويل',
+      'الرقم المرجعي للتحويل',
+    ];
+    const rows = filteredTransactions.map((tx) => {
+      const bd = computeQrCommissionBreakdown(
+        tx.amount,
+        tx.commissionPercent ?? merchant.qrCommissionPercent
+      );
+      const statusLabel = QR_CREDIT_STATUS_META[tx.status]?.labelAr || tx.status;
+      const ch = tx.payoutChannel || tx.merchantPayoutChannel;
+      return [
+        tx.voucherCode,
+        formatQrTimestampAr(tx.redeemedAt || tx.createdAt),
+        statusLabel,
+        tx.customerName,
+        tx.companyName,
+        tx.invoiceNumber || '',
+        bd.grossAmount,
+        bd.commissionPercent,
+        bd.commissionAmountEgp,
+        bd.merchantNetPayoutEgp,
+        ch ? QR_PAYOUT_CHANNEL_LABELS[ch] : '',
+        tx.payoutReference || '',
+      ];
+    });
+    const suffix = selectedMonth === 'all' ? 'all' : selectedMonth;
+    downloadArabicCsv(`merchant-qr-statement-${suffix}.csv`, headers, rows);
+  };
+
   const stats = useMemo(() => {
     let awaitingInvoice = 0;
     let underReview = 0;
@@ -441,13 +659,19 @@ export function MerchantQrPosPanel({
     let totalVolume = 0;
     for (const tx of merchantTransactions) {
       if (tx.status === 'cancelled') continue;
+      const bd = computeQrCommissionBreakdown(
+        tx.amount,
+        tx.commissionPercent ?? merchant.qrCommissionPercent
+      );
       totalVolume += tx.amount;
       if (tx.status === 'redeemed' || tx.status === 'invoice_rejected') awaitingInvoice += 1;
-      if (tx.status === 'invoice_submitted' || tx.status === 'approved') underReview += tx.amount;
-      if (tx.status === 'paid_out') paidOutTotal += tx.amount;
+      if (tx.status === 'invoice_submitted' || tx.status === 'approved') {
+        underReview += bd.merchantNetPayoutEgp;
+      }
+      if (tx.status === 'paid_out') paidOutTotal += bd.merchantNetPayoutEgp;
     }
     return { awaitingInvoice, underReview, paidOutTotal, totalVolume };
-  }, [merchantTransactions]);
+  }, [merchantTransactions, merchant.qrCommissionPercent]);
 
   return (
     <div className="space-y-6" dir="rtl">
@@ -517,6 +741,21 @@ export function MerchantQrPosPanel({
                 className="hidden"
               />
             </label>
+
+            <button
+              type="button"
+              onClick={toggleSoundEnabled}
+              title={soundEnabled ? 'كتم صفّارة الكاشير' : 'تفعيل صفّارة الكاشير'}
+              aria-label={soundEnabled ? 'كتم صفّارة الكاشير' : 'تفعيل صفّارة الكاشير'}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border text-xs font-bold transition ${
+                soundEnabled
+                  ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200 hover:bg-emerald-500/30'
+                  : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+              }`}
+            >
+              {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+              <span>{soundEnabled ? 'الصوت مفعّل' : 'صامت'}</span>
+            </button>
           </div>
         </div>
 
@@ -636,10 +875,36 @@ export function MerchantQrPosPanel({
             </div>
           </div>
 
+          {recentDuplicateMatch && (
+            <div className="rounded-2xl bg-amber-50 border-2 border-amber-400 p-4 space-y-2.5">
+              <div className="flex items-start gap-2.5 text-amber-950">
+                <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                <div className="text-xs leading-relaxed">
+                  <div className="font-black text-sm">تنبيه حماية من الخصم المزدوج!</div>
+                  <div>
+                    تم خصم نفس المبلغ (<strong>{formatEGP(scannedVoucher.amount)}</strong>) من نفس العميل{' '}
+                    <strong>{scannedVoucher.customerName}</strong> قبل{' '}
+                    <strong>{recentDuplicateMatch.minutesAgo} دقيقة</strong> (كود{' '}
+                    <span className="font-mono" dir="ltr">{recentDuplicateMatch.voucherCode}</span>).
+                  </div>
+                </div>
+              </div>
+              <label className="flex items-center gap-2 text-xs font-bold text-amber-950 cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={duplicateConfirmed}
+                  onChange={(e) => setDuplicateConfirmed(e.target.checked)}
+                  className="rounded border-amber-400"
+                />
+                <span>أؤكد أن هذه فاتورة مشتريات جديدة ومستقلة وليست خصماً مكرراً بالخطأ</span>
+              </label>
+            </div>
+          )}
+
           <div className="flex flex-wrap gap-3">
             <button
               type="button"
-              disabled={redeeming}
+              disabled={redeeming || (Boolean(recentDuplicateMatch) && !duplicateConfirmed)}
               onClick={handleConfirmRedeem}
               className="flex-1 py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-black text-base transition flex items-center justify-center gap-2"
             >
@@ -680,7 +945,23 @@ export function MerchantQrPosPanel({
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
                   العميل: <strong>{invoiceTarget.customerName}</strong> • المبلغ المخصوم:{' '}
-                  <strong className="text-emerald-700">{formatEGP(invoiceTarget.amount)}</strong>
+                  <strong className="text-slate-900">{formatEGP(invoiceTarget.amount)}</strong>
+                  {(() => {
+                    const bd = computeQrCommissionBreakdown(
+                      invoiceTarget.amount,
+                      invoiceTarget.commissionPercent ?? merchant.qrCommissionPercent
+                    );
+                    if (bd.commissionPercent <= 0) return null;
+                    return (
+                      <>
+                        {' '}
+                        • عمولة سند ({bd.commissionPercent}%):{' '}
+                        <strong className="text-amber-700">{formatEGP(bd.commissionAmountEgp)}</strong> • صافي
+                        للتحويل:{' '}
+                        <strong className="text-emerald-700">{formatEGP(bd.merchantNetPayoutEgp)}</strong>
+                      </>
+                    );
+                  })()}
                 </p>
               </div>
               <button
@@ -831,12 +1112,38 @@ export function MerchantQrPosPanel({
 
       {/* Merchant's QR Credit Transactions & Payout Tracker */}
       <div className="rounded-3xl bg-white border border-slate-200 p-5 shadow-sm space-y-4">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Receipt className="w-5 h-5 text-[#13202C]" />
             <h3 className="text-base font-black text-slate-900">
-              سجل عمليات خصم QR وتسويات الفواتير ({merchantTransactions.length})
+              سجل عمليات خصم QR وتسويات الفواتير ({filteredTransactions.length})
             </h3>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {monthOptions.length > 0 && (
+              <select
+                value={selectedMonth}
+                onChange={(e) => setSelectedMonth(e.target.value)}
+                aria-label="تصفية كشف التاجر حسب الشهر"
+                className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700"
+              >
+                <option value="all">كل الشهور</option>
+                {monthOptions.map((mk) => (
+                  <option key={mk} value={mk}>
+                    {mk}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              type="button"
+              disabled={filteredTransactions.length === 0}
+              onClick={handleExportMerchantCsv}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-800 text-xs font-bold transition"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>تصدير كشف الحساب CSV</span>
+            </button>
           </div>
         </div>
 
@@ -844,15 +1151,19 @@ export function MerchantQrPosPanel({
           <div className="py-10 flex justify-center">
             <Loader2 className="w-6 h-6 animate-spin text-slate-400" />
           </div>
-        ) : merchantTransactions.length === 0 ? (
+        ) : filteredTransactions.length === 0 ? (
           <div className="text-center py-10 text-sm text-slate-500">
-            لا توجد عمليات مسح QR مسجلة لمحلك حتى الآن. اضغط «فتح كاميرا المسح» عند حضور عميل بسند.
+            لا توجد عمليات مسح QR مسجلة في هذه الفترة. اضغط «فتح كاميرا المسح» عند حضور عميل بسند.
           </div>
         ) : (
           <div className="space-y-3">
-            {merchantTransactions.map((tx) => {
+            {filteredTransactions.map((tx) => {
               const meta = QR_CREDIT_STATUS_META[tx.status] || QR_CREDIT_STATUS_META.redeemed;
               const needsInvoice = tx.status === 'redeemed' || tx.status === 'invoice_rejected';
+              const txBd = computeQrCommissionBreakdown(
+                tx.amount,
+                tx.commissionPercent ?? merchant.qrCommissionPercent
+              );
               return (
                 <div
                   key={tx.id}
@@ -862,6 +1173,11 @@ export function MerchantQrPosPanel({
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-lg font-black text-slate-900">{formatEGP(tx.amount)}</span>
+                        {txBd.commissionPercent > 0 && (
+                          <span className="text-[11px] font-bold px-2 py-0.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900">
+                            عمولة {txBd.commissionPercent}% · صافي لك: {formatEGP(txBd.merchantNetPayoutEgp)}
+                          </span>
+                        )}
                         <span
                           className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${meta.bgClass} ${meta.textClass}`}
                         >
@@ -886,7 +1202,9 @@ export function MerchantQrPosPanel({
                       {tx.supervisorReviewNote && (
                         <div
                           className={`text-xs font-semibold mt-1 ${
-                            tx.status === 'invoice_rejected' ? 'text-rose-700' : 'text-teal-700'
+                            tx.status === 'invoice_rejected' || tx.status === 'cancelled'
+                              ? 'text-rose-700'
+                              : 'text-teal-700'
                           }`}
                         >
                           ملاحظة المشرف: {tx.supervisorReviewNote}
@@ -933,7 +1251,7 @@ export function MerchantQrPosPanel({
                   {tx.status === 'paid_out' && (
                     <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
                       <span>
-                        ✓ تم تحويل <strong>{formatEGP(tx.amount)}</strong> عبر{' '}
+                        ✓ تم تحويل صافي <strong>{formatEGP(txBd.merchantNetPayoutEgp)}</strong> عبر{' '}
                         <strong>
                           {tx.payoutChannel ? QR_PAYOUT_CHANNEL_LABELS[tx.payoutChannel] : 'تحويل'}
                         </strong>{' '}
