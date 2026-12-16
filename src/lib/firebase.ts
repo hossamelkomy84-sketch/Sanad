@@ -24,7 +24,20 @@ import { FirebaseStorage, getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { getAutoLoginEnabled } from '../utils/biometricAuth';
 
-const app = initializeApp(firebaseConfig);
+const EXPIRED_SYNCED_FIREBASE_WEB_KEY = 'AIzaSyAtzSW-_fSubAyNP0YqEElR80Ro12So118';
+const ACTIVE_FIREBASE_WEB_KEY = 'AIzaSyCBLaqzusr2rJwpsnu4I2fBHawiUV0s6BU';
+
+const effectiveFirebaseConfig = {
+  ...firebaseConfig,
+  apiKey:
+    (import.meta.env.VITE_FIREBASE_API_KEY as string | undefined)?.trim() ||
+    (firebaseConfig.projectId === 'fresh-memory-6klwk' &&
+    firebaseConfig.apiKey === EXPIRED_SYNCED_FIREBASE_WEB_KEY
+      ? ACTIVE_FIREBASE_WEB_KEY
+      : firebaseConfig.apiKey),
+};
+
+const app = initializeApp(effectiveFirebaseConfig);
 
 // CRITICAL: Pass firebaseConfig.firestoreDatabaseId so queries target the provisioned database.
 // Force HTTP long-polling (experimentalForceLongPolling) + memoryLocalCache() so buffering proxies,
