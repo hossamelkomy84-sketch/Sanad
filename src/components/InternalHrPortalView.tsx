@@ -25,6 +25,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { StaffTrainingGuideButton } from './StaffTrainingGuideModal';
 import {
   type CourierHrAdjustment,
   getEffectiveStaffRole,
@@ -434,7 +435,12 @@ export function InternalHrPortalView({
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <StaffTrainingGuideButton
+            initialGuideId="internal_hr"
+            canBrowseAllGuides={true}
+            label="دليل العمل والتدريب"
+          />
           {staffProfile && !isSiteOwner && (
             <button
               type="button"

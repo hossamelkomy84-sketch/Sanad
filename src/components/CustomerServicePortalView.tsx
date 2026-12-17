@@ -31,6 +31,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { StaffTrainingGuideButton } from './StaffTrainingGuideModal';
 import {
   type ApartmentBooking,
   type CarIntercityRequest,
@@ -492,7 +493,13 @@ export function CustomerServicePortalView({
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <StaffTrainingGuideButton
+            initialGuideId="customer_service"
+            allowedGuideIds={['customer_service']}
+            canBrowseAllGuides={isSiteOwner}
+            label={isSiteOwner ? 'دليل المشرفين والإدارة' : 'دليل عملي ومهامي'}
+          />
           {staffProfile && (
             <button
               type="button"

@@ -88,6 +88,8 @@ import { SupervisorQrSettlementsPanel } from './SupervisorQrSettlementsPanel';
 import { logAdminAction } from '../utils/adminAuditLog';
 import { StaffOperationsHubPanel } from './StaffOperationsHubPanel';
 import { StaffShiftStatusBar } from './StaffShiftStatusBar';
+import { StaffTrainingGuideButton } from './StaffTrainingGuideModal';
+import type { StaffGuideId } from '../data/staffTrainingGuides';
 import {
   CarDriver,
   CarIntercityRequest,
@@ -2359,6 +2361,27 @@ export function SupervisorDashboard({
           </div>
 
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            {(() => {
+              const scopeGuideIds = assignedScopes.filter(
+                (s): s is Exclude<typeof s, 'gameya'> => s !== 'gameya'
+              ) as StaffGuideId[];
+              const initialId: StaffGuideId = isSiteOwner
+                ? 'owner'
+                : isGeneralSupervisor
+                  ? 'general'
+                  : scopeGuideIds[0] || 'store_ops';
+              return (
+                <StaffTrainingGuideButton
+                  initialGuideId={initialId}
+                  allowedGuideIds={scopeGuideIds.length > 0 ? scopeGuideIds : ['store_ops']}
+                  canBrowseAllGuides={isSiteOwner || isGeneralSupervisor}
+                  label={
+                    isSiteOwner || isGeneralSupervisor ? 'دليل المشرفين والعمل' : 'دليل عملي ومهامي'
+                  }
+                />
+              );
+            })()}
+
             <SupervisorSoundControlButton />
 
             {(isSiteOwner || isGeneralSupervisor || canStoreOps) && (

@@ -126,6 +126,7 @@ import { StaffOperationsHubPanel } from './StaffOperationsHubPanel';
 import { AdminAuditAndKpisPanel } from './AdminAuditAndKpisPanel';
 import { SupervisorPaymentAccountsBar } from './supervisor/SupervisorTransferReviewPanel';
 import { RainAlertToggleButton } from './RainWeatherOverlay';
+import { StaffTrainingGuideButton } from './StaffTrainingGuideModal';
 
 interface OwnerDashboardProps {
   ownerUid: string;
@@ -2306,6 +2307,12 @@ export function OwnerDashboard({
         </div>
 
         <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          <StaffTrainingGuideButton
+            initialGuideId={isFinancialOwner ? 'owner' : 'ceo'}
+            canBrowseAllGuides={true}
+            label="دليل المشرفين والإدارة"
+          />
+
           <RainAlertToggleButton
             actorUid={ownerUid}
             actorName={userDisplayName || (isFinancialOwner ? 'صاحب الموقع' : 'المدير التنفيذي')}

@@ -24,6 +24,7 @@ import {
   setDoc,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { StaffTrainingGuideButton } from './StaffTrainingGuideModal';
 import {
   type ApartmentBooking,
   type CarIntercityRequest,
@@ -534,6 +535,13 @@ export function CfoDashboardView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <StaffTrainingGuideButton
+            initialGuideId="cfo"
+            allowedGuideIds={['cfo']}
+            canBrowseAllGuides={isSiteOwner}
+            variant="dark"
+            label={isSiteOwner ? 'دليل المشرفين والإدارة' : 'دليل عملي ومهامي'}
+          />
           <select
             value={recordCap}
             onChange={(e) => setRecordCap(Number(e.target.value))}
