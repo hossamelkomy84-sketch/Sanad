@@ -10163,6 +10163,65 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "TrainingAcknowledgement": {
+      "title": "TrainingAcknowledgement",
+      "description": "Read and audio-video training acknowledgement record per authenticated staff member or partner for a specific operational guide.",
+      "type": "object",
+      "properties": {
+        "userUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "userName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "guideId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60,
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "guideTitleAr": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "watchedVideo": {
+          "type": "boolean"
+        },
+        "acknowledgedAtIso": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userUid",
+        "userEmail",
+        "userName",
+        "guideId",
+        "guideTitleAr",
+        "watchedVideo",
+        "acknowledgedAtIso",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -10741,6 +10800,12 @@
         "$ref": "#/entities/QrCreditPayment"
       },
       "description": "Single-use QR credit vouchers for in-store purchases at contracted merchants, including atomic merchant redemption, invoice submission, supervisor approval, and Vodafone Cash / InstaPay / bank payout tracking."
+    },
+    "/trainingAcknowledgements/{ackId}": {
+      "schema": {
+        "$ref": "#/entities/TrainingAcknowledgement"
+      },
+      "description": "Deterministic per-user training guide acknowledgements (docId = {uid}_{guideId}) writable only by the authenticated user and readable by that user or executive management (Owner, CEO, General Supervisor, Internal HR)."
     }
   }
 }

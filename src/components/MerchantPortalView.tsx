@@ -47,6 +47,7 @@ import {
   OperationType,
   signInWithGoogleSmart,
 } from '../lib/firebase';
+import { StaffTrainingGuideButton } from './StaffTrainingGuideModal';
 import {
   CategoryId,
   emailToId,
@@ -2287,6 +2288,12 @@ export function MerchantPortalView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <StaffTrainingGuideButton
+            initialGuideId="merchant"
+            allowedGuideIds={['merchant']}
+            canBrowseAllGuides={false}
+            label="دليل التاجر (صوت وفيديو)"
+          />
           <div className="px-4 py-2 bg-amber-50 border border-amber-200 rounded-xl text-center">
             <div className="text-[11px] font-semibold text-[#9A4E12]">المستحق لك حالياً</div>
             <div className="font-mono-nums text-base sm:text-lg font-extrabold text-[#13202C]">

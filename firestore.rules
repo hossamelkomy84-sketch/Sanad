@@ -62,16 +62,16 @@ service cloud.firestore {
    return !(k in inc()) || inc()[k] == request.time || (k in ex() && inc()[k] == ex()[k]);
   }
   function cCanc(sts) {
-   return isMe(ex().customerId) && ex().status in sts && inc().status == 'cancelled' && chg(['status', 'updatedAt']);
+   return meC() && ex().status in sts && inc().status == 'cancelled' && chg(['status', 'updatedAt']);
   }
   function cRate(st) {
-   return isMe(ex().customerId) && ex().status == st && isInt(inc().customerRating, 1, 5) && chg(['customerRating', 'customerRatingNote', 'updatedAt']);
+   return meC() && ex().status == st && isInt(inc().customerRating, 1, 5) && chg(['customerRating', 'customerRatingNote', 'updatedAt']);
   }
   function cAck() {
-   return isMe(ex().customerId) && inc().customerNotified && chg(['customerNotified', 'updatedAt']);
+   return meC() && inc().customerNotified && chg(['customerNotified', 'updatedAt']);
   }
   function cCancR(sts) {
-   return isMe(ex().customerId)
+   return meC()
     && ex().status in sts
     && inc().status == 'cancelled'
     && inc().cancelledByRole == 'customer'
@@ -134,10 +134,10 @@ service cloud.firestore {
    return hasEm() && isOwnEm();
   }
   function hasSupDoc() {
-   return hasEm() && exists(/databases/$(database)/documents/supervisors/$(myEmId()));
+   return hasEm() && docEx('supervisors', myEmId());
   }
   function supDoc() {
-   return get(/databases/$(database)/documents/supervisors/$(myEmId())).data;
+   return docGet('supervisors', myEmId());
   }
   function isActiveSupDoc(d) {
    return d.get('active', true);
@@ -840,12 +840,12 @@ service cloud.firestore {
     && isStr(d.text, 1, 400);
   }
   function okOrdMsgRd(orderId) {
-   let o = get(/databases/$(database)/documents/orders/$(orderId)).data;
+   let o = docGet('orders', orderId);
    return isMe(o.customerId)
     || (isActiveCourier() && 'assignedCourierId' in o && o.assignedCourierId == myEmId());
   }
   function okOrdMsgCr(orderId, role) {
-   let o = get(/databases/$(database)/documents/orders/$(orderId)).data;
+   let o = docGet('orders', orderId);
    return o.status == 'out_for_delivery' && (
     (role == 'customer' && isMe(o.customerId))
     || (role == 'courier' && isActiveCourier() && 'assignedCourierId' in o && o.assignedCourierId == myEmId())
@@ -1746,7 +1746,7 @@ service cloud.firestore {
   }
   match /orders/{orderId} {
    allow read: if ver() && (
-    isMe(ex().customerId)
+    meC()
     || scAud(['store_ops', 'users_hr', 'sanad_delivery', 'mobile_accessories'])
     || (isActiveCourier() && 'assignedCourierId' in ex() && ex().assignedCourierId == myEmId())
     || isActiveHrForCompany(ex().companyName)
@@ -1819,19 +1819,19 @@ service cloud.firestore {
    );
    match /messages/{messageId} {
     allow read: if vid(orderId) && ver()
-     && (hA2('store_ops', 'users_hr') || hA2('sanad_delivery', 'mobile_accessories') || okOrdMsgRd(orderId));
+     && (hScs(['store_ops', 'users_hr', 'sanad_delivery', 'mobile_accessories']) || okOrdMsgRd(orderId));
     allow create: if vid(orderId) && vid(messageId) && ver()
      && isValidOrderChatMessage(inc(), orderId)
      && cNow()
-     && exists(/databases/$(database)/documents/orders/$(orderId))
+     && docEx('orders', orderId)
      && (
-      ((hA2('store_ops', 'users_hr') || hA2('sanad_delivery', 'mobile_accessories')) && inc().senderRole == 'supervisor')
+      (hScs(['store_ops', 'users_hr', 'sanad_delivery', 'mobile_accessories']) && inc().senderRole == 'supervisor')
       || okOrdMsgCr(orderId, inc().senderRole)
      );
    }
   }
   match /supportThreads/{threadId} {
-   allow read: if ver() && (isMe(ex().customerId) || scSvc('users_hr') || isEsc(ex()));
+   allow read: if ver() && (meC() || scSvc('users_hr') || isEsc(ex()));
    allow create: if ver() && isValidSupportThread(inc())
     && vid(threadId) && meIncC() && iSt('open') && frTs();
    allow update: if ver() && kpTs()
@@ -2040,7 +2040,7 @@ service cloud.firestore {
   }
   match /merchantOrders/{merchantOrderId} {
    allow get: if ver() && (scFin('store_ops') || meC() || isApprovedMerchantOwner(ex().merchantId));
-   allow list: if ver() && (scFin('store_ops') || isMe(ex().customerId) || isMyEmailId(ex().merchantId));
+   allow list: if ver() && (scFin('store_ops') || meC() || isMyEmailId(ex().merchantId));
    allow create: if vid(merchantOrderId) && ver() && isValidMerchantOrder(inc())
     && existsAfter(/databases/$(database)/documents/orders/$(inc().orderId))
     && isMe(getAfter(/databases/$(database)/documents/orders/$(inc().orderId)).data.customerId)
@@ -2143,7 +2143,7 @@ service cloud.firestore {
   }
   match /returnRequests/{requestId} {
    allow read: if ver() && (
-    isMe(ex().customerId) || hA2('store_ops', 'users_hr') || isCs()
+    meC() || hA2('store_ops', 'users_hr') || isCs()
     || (ex().merchantId is string && ex().merchantId.size() > 0 && isApprovedMerchantOwner(ex().merchantId))
    );
    allow create: if ver() && isValidReturnRequest(inc()) && vid(requestId) && meIncC()
@@ -2227,7 +2227,7 @@ service cloud.firestore {
   }
   match /errandDeliveries/{errandId} {
    allow read: if ver() && (
-    isMe(ex().customerId) || scA('')
+    meC() || scA('')
     || (isActiveCourier() && ex().assignedCourierId != '' && ex().assignedCourierId == myEmId())
    );
    allow create: if vid(errandId) && ver() && isValidErrandDelivery(inc());
@@ -2273,7 +2273,7 @@ service cloud.firestore {
   }
   match /carRides/{rideId} {
    allow read: if ver() && (
-    isMe(ex().customerId) || isMe(ex().driverId)
+    meC() || isMe(ex().driverId)
     || (okCarDrv() && eSt('searching'))
     || scCr() || isCs()
    );
@@ -2295,7 +2295,7 @@ service cloud.firestore {
    allow delete: if scCr();
   }
   match /carIntercityRequests/{requestId} {
-   allow read: if ver() && (isMe(ex().customerId) || isMe(ex().assignedDriverId) || scA(''));
+   allow read: if ver() && (meC() || isMe(ex().assignedDriverId) || scA(''));
    allow create: if vid(requestId) && ver() && isValidCarIntercityRequest(inc());
    allow update: if ver() && kpTs() && (
     (scCr() && isValidCarIntercityUpdate(inc())
@@ -2349,7 +2349,7 @@ service cloud.firestore {
    allow delete: if (ver() && isMe(providerId)) || scRd();
   }
   match /roadsideRequests/{requestId} {
-   allow read: if ver() && (isMe(ex().customerId) || isMe(ex().assignedProviderId) || scA(''));
+   allow read: if ver() && (meC() || isMe(ex().assignedProviderId) || scA(''));
    allow create: if vid(requestId) && ver() && isValidRoadsideRequest(inc());
    allow update: if ver() && kpTs() && (
     (scRd() && isValidRoadsideUpdate(inc())
@@ -2396,7 +2396,7 @@ service cloud.firestore {
    allow delete: if (ver() && isMe(providerId)) || scCf();
   }
   match /craftsmanRequests/{requestId} {
-   allow read: if ver() && (isMe(ex().customerId) || isMe(ex().assignedCraftsmanId) || scA(''));
+   allow read: if ver() && (meC() || isMe(ex().assignedCraftsmanId) || scA(''));
    allow create: if vid(requestId) && ver() && isValidCraftsmanRequest(inc());
    allow update: if ver() && kpTs() && (
     (scCf() && isValidCraftsmanUpdate(inc())
@@ -2425,7 +2425,6 @@ service cloud.firestore {
    allow list: if scHr();
    allow create: if vid(code) && code.matches('^SND[A-Z0-9]{6}$') && ver()
     && isValidReferralCode(inc()) && inc().code == code && isMe(inc().ownerUid) && cNow();
-   allow update: if false;
    allow delete: if siteOwn();
   }
   match /referralClaims/{claimantUid} {
@@ -2435,11 +2434,10 @@ service cloud.firestore {
     && docEx('referralCodes', inc().referralCode)
     && docGet('referralCodes', inc().referralCode).ownerUid == inc().referrerUid
     && cNow();
-   allow update: if false;
    allow delete: if siteOwn();
   }
   match /occasionRequests/{requestId} {
-   allow read: if ver() && (isMe(ex().customerId) || scA(''));
+   allow read: if ver() && (meC() || scA(''));
    allow create: if vid(requestId) && ver() && isValidOccasionRequest(inc()) && empPayOk();
    allow update: if ver() && isValidOccasionUpdate(inc()) && kpTs() && (
     (scOc() && chg(['status', 'finalPriceEgp', 'supervisorNote', 'handledByName', 'updatedAt']))
@@ -2478,7 +2476,7 @@ service cloud.firestore {
    allow delete: if scMv();
   }
   match /movingRequests/{requestId} {
-   allow read: if ver() && (isMe(ex().customerId) || scA(''));
+   allow read: if ver() && (meC() || scA(''));
    allow create: if ver() && isValidMovingRequest(inc())
     && vid(requestId) && meIncC() && iSt('pending_review')
     && inc().finalPriceEgp == 0 && inc().customerRating == 0 && empPayOk() && frTs()
@@ -2512,7 +2510,7 @@ service cloud.firestore {
   }
   match /waterTankerRequests/{requestId} {
    allow read: if ver() && (
-    isMe(ex().customerId) || scA('')
+    meC() || scA('')
     || (okPrt('waterTankerDrivers') && (
      isMe(ex().assignedDriverUid)
      || (eSt('dispatched_to_drivers') && (ex().targetDriverUid == '' || isMe(ex().targetDriverUid)))
@@ -2669,7 +2667,7 @@ service cloud.firestore {
   }
   match /homeCareRequests/{requestId} {
    allow read: if ver() && (
-    isMe(ex().customerId)
+    meC()
     || (('assignedNurseUid' in ex()) && ex().assignedNurseUid != '' && isMe(ex().assignedNurseUid))
     || scA('')
    );
@@ -2696,7 +2694,7 @@ service cloud.firestore {
   }
   match /cleaningRequests/{requestId} {
    allow read: if ver() && (
-    isMe(ex().customerId)
+    meC()
     || (('assignedProviderUid' in ex()) && ex().assignedProviderUid != '' && isMe(ex().assignedProviderUid))
     || scA('')
    );
@@ -2736,7 +2734,7 @@ service cloud.firestore {
   }
   match /laundryRequests/{requestId} {
    allow read: if ver() && (
-    isMe(ex().customerId)
+    meC()
     || (('assignedProviderUid' in ex()) && ex().assignedProviderUid != '' && isMe(ex().assignedProviderUid))
     || scA('')
    );
@@ -2906,7 +2904,6 @@ service cloud.firestore {
   match /adminAuditLogs/{logId} {
    allow read: if ownOrRoles(['ceo', 'cfo', 'internal_hr']);
    allow create: if anyStaff() && vid(logId) && isValidAuditLog(inc());
-   allow update: if false;
    allow delete: if siteOwn();
   }
   function okOrdShip(d) {
@@ -2919,18 +2916,20 @@ service cloud.firestore {
     (siteOwn() && id == 'payment_accounts'
      && only(d, ['instapayHandle', 'instapayAccountName', 'walletNumber', 'walletProviderLabel', 'notes', 'updatedBy', 'updatedAt'])
      && s120(d.instapayHandle) && s120(d.instapayAccountName) && ph8(d.walletNumber))
-    || (scSt() && id == 'store_shipping'
-     && only(d, ['shippingFeeEgp', 'notes', 'updatedBy', 'updatedAt'])
-     && n0(d.shippingFeeEgp, 1000) && oS0(d, 'notes', 300) && s120(d.updatedBy))
+    || (scSt() && (
+     (id == 'store_shipping'
+      && only(d, ['shippingFeeEgp', 'notes', 'updatedBy', 'updatedAt'])
+      && n0(d.shippingFeeEgp, 1000) && oS0(d, 'notes', 300) && s120(d.updatedBy))
+     || (id == 'weather_rain_alert'
+      && only(d, ['enabled', 'mode', 'message', 'delayMinMinutes', 'delayMaxMinutes', 'updatedBy', 'updatedByRole', 'updatedAt'])
+      && d.enabled is bool && d.mode in ['rain', 'holiday', 'peak_hours'] && s0(d.message, 320)
+      && isInt(d.delayMinMinutes, 5, 180) && isInt(d.delayMaxMinutes, 5, 240)
+      && d.delayMaxMinutes >= d.delayMinMinutes
+      && s120(d.updatedBy) && s0(d.updatedByRole, 40))
+    ))
     || (scStMob() && id == 'mobile_accessories_hidden'
      && only(d, ['hiddenProductIds', 'updatedBy', 'updatedAt'])
      && d.hiddenProductIds is list && d.hiddenProductIds.size() <= 300 && s120(d.updatedBy))
-    || (scSt() && id == 'weather_rain_alert'
-     && only(d, ['enabled', 'mode', 'message', 'delayMinMinutes', 'delayMaxMinutes', 'updatedBy', 'updatedByRole', 'updatedAt'])
-     && d.enabled is bool && d.mode in ['rain', 'holiday', 'peak_hours'] && s0(d.message, 320)
-     && isInt(d.delayMinMinutes, 5, 180) && isInt(d.delayMaxMinutes, 5, 240)
-     && d.delayMaxMinutes >= d.delayMinMinutes
-     && s120(d.updatedBy) && s0(d.updatedByRole, 40))
    );
   }
   match /storeSettings/{settingId} {
@@ -3010,7 +3009,7 @@ service cloud.firestore {
    && !d.supervisorSeen && d.customerNotified && frTs();
   }
   match /pharmacyPrescriptions/{requestId} {
-   allow read: if ver() && (isMe(ex().customerId) || scA('store_ops'));
+   allow read: if ver() && (meC() || scA('store_ops'));
    allow create: if vid(requestId) && ver() && isValidPharmacyRx(inc());
    allow update: if ver() && kpTs() && (
     (scSt()
@@ -3030,12 +3029,12 @@ service cloud.firestore {
   match /qrCreditPayments/{voucherId} {
    function mRd() {
     let id = myEmId();
-    return hasEm() && docEx('merchants', id) && docGet('merchants', id).status == 'approved'
+    return isApprovedMerchantOwner(id)
      && (ex().merchantId == id || (eSt('pending') && (ex().targetMerchantId == '' || ex().targetMerchantId == id)));
    }
    function mUp() {
     let id = myEmId();
-    return hasEm() && docEx('merchants', id) && docGet('merchants', id).status == 'approved' && (
+    return isApprovedMerchantOwner(id) && (
      (eSt('pending') && iSt('redeemed') && ex().expiresAtMs >= request.time.toMillis()
       && inc().merchantId == id && (ex().targetMerchantId == '' || ex().targetMerchantId == id)
       && isMe(inc().redeemedByUid) && inc().redeemedAt == now()
@@ -3048,9 +3047,9 @@ service cloud.firestore {
       && chg(['status', 'invoiceNumber', 'invoiceImageUrl', 'merchantPayoutChannel', 'merchantPayoutAccount', 'merchantPayoutAccountName', 'merchantNote', 'invoiceSubmittedAt', 'updatedAt']))
     );
    }
-   allow read: if ver() && (isMe(ex().customerId) || scFin('store_ops') || scHr() || isActiveHrForCompany(ex().companyName) || mRd());
+   allow read: if ver() && (meC() || scFin('store_ops') || scHr() || isActiveHrForCompany(ex().companyName) || mRd());
    allow create: if ver()
-    && isMe(inc().customerId) && isInt(inc().amount, 10, 100000)
+    && meIncC() && isInt(inc().amount, 10, 100000)
     && inc().paymentMethod in ['salary', 'installment3']
     && inc().expiresAtMs is int && inc().expiresAtMs >= request.time.toMillis() && inc().expiresAtMs <= request.time.toMillis() + 600000
     && iSt('pending') && (siteOwn() || isVerifiedEmployee())
@@ -3072,6 +3071,17 @@ service cloud.firestore {
       && inc().paidInstallments is list && inc().paidInstallments.size() <= 3
       && chg(['paidInstallments', 'lastPaymentRecordedBy', 'lastPaymentRecordedAt', 'updatedAt']))
     );
+  }
+  match /trainingAcknowledgements/{ackId} {
+   allow read: if ver() && (opsHr() || (resource != null ? ex().userUid == uid() : ackId.matches('^' + uid() + '_[a-z0-9_]+$')));
+   allow create, update: if vid(ackId) && ver()
+    && ackId == uid() + '_' + inc().guideId
+    && only(inc(), ['userUid', 'userEmail', 'userName', 'guideId', 'guideTitleAr', 'watchedVideo', 'acknowledgedAtIso', 'createdAt', 'updatedAt'])
+    && inc().userUid == uid() && s0(inc().userEmail, 160) && isStr(inc().userName, 1, 120)
+    && s2(inc().guideId, 60) && inc().guideId.matches('^[a-z0-9_]+$')
+    && s2(inc().guideTitleAr, 160) && inc().watchedVideo is bool && s2(inc().acknowledgedAtIso, 40)
+    && (resource == null ? frTs() : (kpTs() && noChg(['userUid', 'guideId', 'createdAt'])));
+   allow delete: if vid(ackId) && siteOwn();
   }
  }
 }

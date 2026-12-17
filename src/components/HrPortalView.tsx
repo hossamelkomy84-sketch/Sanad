@@ -25,6 +25,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { StaffTrainingGuideButton } from './StaffTrainingGuideModal';
 import {
   CompanyLimit,
   companyNameToId,
@@ -365,22 +366,32 @@ export function HrPortalView({
           </div>
         </div>
 
-        {isSiteOwner && allHrReps.length > 0 && (
-          <div className="flex items-center gap-2 bg-white/10 border border-white/15 rounded-xl px-3 py-2 shrink-0">
-            <span className="text-[11px] text-slate-200 whitespace-nowrap">معاينة شركة:</span>
-            <select
-              value={previewHrId}
-              onChange={(e) => setPreviewHrId(e.target.value)}
-              className="bg-transparent text-xs font-bold text-white focus:outline-none cursor-pointer"
-            >
-              {allHrReps.map((h) => (
-                <option key={h.id} value={h.id} className="text-[#13202C] bg-white">
-                  {h.companyName} — {h.name} {!h.active ? '[موقوف]' : ''}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <StaffTrainingGuideButton
+            initialGuideId="company_hr"
+            allowedGuideIds={['company_hr']}
+            canBrowseAllGuides={isSiteOwner}
+            variant="dark"
+            label="دليل الـ HR (صوت وفيديو)"
+          />
+
+          {isSiteOwner && allHrReps.length > 0 && (
+            <div className="flex items-center gap-2 bg-white/10 border border-white/15 rounded-xl px-3 py-2 shrink-0">
+              <span className="text-[11px] text-slate-200 whitespace-nowrap">معاينة شركة:</span>
+              <select
+                value={previewHrId}
+                onChange={(e) => setPreviewHrId(e.target.value)}
+                className="bg-transparent text-xs font-bold text-white focus:outline-none cursor-pointer"
+              >
+                {allHrReps.map((h) => (
+                  <option key={h.id} value={h.id} className="text-[#13202C] bg-white">
+                    {h.companyName} — {h.name} {!h.active ? '[موقوف]' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* 4 KPI Cards */}

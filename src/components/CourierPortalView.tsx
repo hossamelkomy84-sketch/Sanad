@@ -40,6 +40,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { StaffTrainingGuideButton } from './StaffTrainingGuideModal';
 import {
   COURIER_LEAVE_TYPE_LABELS,
   COURIER_VEHICLE_LABELS,
@@ -1532,23 +1533,33 @@ export function CourierPortalView({
           </div>
         </div>
 
-        {/* Supervisor/Owner Courier Preview Switcher */}
-        {isSupervisor && approvedCouriers.length > 0 && (
-          <div className="flex items-center gap-2 bg-white/10 border border-white/15 rounded-xl px-3 py-2 shrink-0">
-            <span className="text-[11px] text-slate-200 whitespace-nowrap">معاينة مندوب:</span>
-            <select
-              value={previewCourierId}
-              onChange={(e) => setPreviewCourierId(e.target.value)}
-              className="bg-transparent text-xs font-bold text-white focus:outline-none cursor-pointer"
-            >
-              {approvedCouriers.map((c) => (
-                <option key={c.id} value={c.id} className="text-[#13202C] bg-white">
-                  {c.name} {c.zone ? `(${c.zone})` : ''} {!c.active ? '[موقوف]' : ''}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <StaffTrainingGuideButton
+            initialGuideId="courier"
+            allowedGuideIds={['courier']}
+            canBrowseAllGuides={isSupervisor}
+            variant="dark"
+            label="دليل المندوب (صوت وفيديو)"
+          />
+
+          {/* Supervisor/Owner Courier Preview Switcher */}
+          {isSupervisor && approvedCouriers.length > 0 && (
+            <div className="flex items-center gap-2 bg-white/10 border border-white/15 rounded-xl px-3 py-2 shrink-0">
+              <span className="text-[11px] text-slate-200 whitespace-nowrap">معاينة مندوب:</span>
+              <select
+                value={previewCourierId}
+                onChange={(e) => setPreviewCourierId(e.target.value)}
+                className="bg-transparent text-xs font-bold text-white focus:outline-none cursor-pointer"
+              >
+                {approvedCouriers.map((c) => (
+                  <option key={c.id} value={c.id} className="text-[#13202C] bg-white">
+                    {c.name} {c.zone ? `(${c.zone})` : ''} {!c.active ? '[موقوف]' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Courier Live Tracking & Availability Bar */}
