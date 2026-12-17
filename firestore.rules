@@ -62,18 +62,18 @@ service cloud.firestore {
    return !(k in inc()) || inc()[k] == request.time || (k in ex() && inc()[k] == ex()[k]);
   }
   function cCanc(sts) {
-   return meC() && ex().status in sts && inc().status == 'cancelled' && chg(['status', 'updatedAt']);
+   return meC() && eStI(sts) && stC() && chgSt();
   }
   function cRate(st) {
-   return meC() && ex().status == st && isInt(inc().customerRating, 1, 5) && chg(['customerRating', 'customerRatingNote', 'updatedAt']);
+   return meC() && eSt(st) && isInt(inc().customerRating, 1, 5) && chg(['customerRating', 'customerRatingNote', 'updatedAt']);
   }
   function cAck() {
    return meC() && inc().customerNotified && chg(['customerNotified', 'updatedAt']);
   }
   function cCancR(sts) {
    return meC()
-    && ex().status in sts
-    && inc().status == 'cancelled'
+    && eStI(sts)
+    && stC()
     && inc().cancelledByRole == 'customer'
     && !inc().supervisorSeen
     && inc().cancelledAt == now()
@@ -81,8 +81,8 @@ service cloud.firestore {
   }
   function rejResub(id) {
    return isMe(id)
-    && ex().status == 'rejected'
-    && inc().status == 'pending'
+    && eSt('rejected')
+    && stP()
     && !inc().active
     && !inc().isOnline
     && (inc().rejectionReason + inc().approvedByUid + inc().approvedByName) == '';
@@ -193,20 +193,26 @@ service cloud.firestore {
    let p = /databases/$(database)/documents/supervisors/$(myEmId());
    return exists(p) && supMatchSc(get(p).data, roles, scs);
   }
+  function ownSc(roles, scs) {
+   return hasEm() && (isOwnEm() || supHasSc(roles, scs));
+  }
+  function audTop() {
+   return ownOrRoles(['ceo', 'general', 'cfo', 'customer_service']);
+  }
   function scAud(scs) {
-   return hasEm() && (isOwnEm() || supHasSc(['ceo', 'general', 'cfo', 'customer_service'], scs));
+   return ownSc(['ceo', 'general', 'cfo', 'customer_service'], scs);
   }
   function scA(sc) {
    return scAud([sc]);
   }
   function scSvc(sc) {
-   return hasEm() && (isOwnEm() || supHasSc(['ceo', 'general', 'customer_service'], [sc]));
+   return ownSc(['ceo', 'general', 'customer_service'], [sc]);
   }
   function scFin(sc) {
-   return hasEm() && (isOwnEm() || supHasSc(['ceo', 'general', 'cfo'], [sc]));
+   return ownSc(['ceo', 'general', 'cfo'], [sc]);
   }
   function hScs(scs) {
-   return hasEm() && (isOwnEm() || supHasSc(['ceo', 'general'], scs));
+   return ownSc(['ceo', 'general'], scs);
   }
   function hSc(sc) { return hScs([sc]); }
   function scSt() { return hSc('store_ops'); }
@@ -2174,7 +2180,7 @@ service cloud.firestore {
    allow delete: if scCl();
   }
   match /clinicBookings/{bookingId} {
-   allow read: if ver() && (isMe(ex().patientId) || isMe(ex().doctorOwnerUid) || scA(''));
+   allow read: if ver() && (isMe(ex().patientId) || isMe(ex().doctorOwnerUid) || audTop());
    allow create: if vid(bookingId) && ver() && isValidClinicBooking(inc())
     && docEx('clinicDoctors', inc().doctorId)
     && isValidClinicDocForBooking(docGet('clinicDoctors', inc().doctorId), inc().doctorOwnerUid);
@@ -2227,7 +2233,7 @@ service cloud.firestore {
   }
   match /errandDeliveries/{errandId} {
    allow read: if ver() && (
-    meC() || scA('')
+    meC() || audTop()
     || (isActiveCourier() && ex().assignedCourierId != '' && ex().assignedCourierId == myEmId())
    );
    allow create: if vid(errandId) && ver() && isValidErrandDelivery(inc());
@@ -2295,7 +2301,7 @@ service cloud.firestore {
    allow delete: if scCr();
   }
   match /carIntercityRequests/{requestId} {
-   allow read: if ver() && (meC() || isMe(ex().assignedDriverId) || scA(''));
+   allow read: if ver() && (meC() || isMe(ex().assignedDriverId) || audTop());
    allow create: if vid(requestId) && ver() && isValidCarIntercityRequest(inc());
    allow update: if ver() && kpTs() && (
     (scCr() && isValidCarIntercityUpdate(inc())
@@ -2349,7 +2355,7 @@ service cloud.firestore {
    allow delete: if (ver() && isMe(providerId)) || scRd();
   }
   match /roadsideRequests/{requestId} {
-   allow read: if ver() && (meC() || isMe(ex().assignedProviderId) || scA(''));
+   allow read: if ver() && (meC() || isMe(ex().assignedProviderId) || audTop());
    allow create: if vid(requestId) && ver() && isValidRoadsideRequest(inc());
    allow update: if ver() && kpTs() && (
     (scRd() && isValidRoadsideUpdate(inc())
@@ -2396,7 +2402,7 @@ service cloud.firestore {
    allow delete: if (ver() && isMe(providerId)) || scCf();
   }
   match /craftsmanRequests/{requestId} {
-   allow read: if ver() && (meC() || isMe(ex().assignedCraftsmanId) || scA(''));
+   allow read: if ver() && (meC() || isMe(ex().assignedCraftsmanId) || audTop());
    allow create: if vid(requestId) && ver() && isValidCraftsmanRequest(inc());
    allow update: if ver() && kpTs() && (
     (scCf() && isValidCraftsmanUpdate(inc())
@@ -2437,7 +2443,7 @@ service cloud.firestore {
    allow delete: if siteOwn();
   }
   match /occasionRequests/{requestId} {
-   allow read: if ver() && (meC() || scA(''));
+   allow read: if ver() && (meC() || audTop());
    allow create: if vid(requestId) && ver() && isValidOccasionRequest(inc()) && empPayOk();
    allow update: if ver() && isValidOccasionUpdate(inc()) && kpTs() && (
     (scOc() && chg(['status', 'finalPriceEgp', 'supervisorNote', 'handledByName', 'updatedAt']))
@@ -2476,7 +2482,7 @@ service cloud.firestore {
    allow delete: if scMv();
   }
   match /movingRequests/{requestId} {
-   allow read: if ver() && (meC() || scA(''));
+   allow read: if ver() && (meC() || audTop());
    allow create: if ver() && isValidMovingRequest(inc())
     && vid(requestId) && meIncC() && iSt('pending_review')
     && inc().finalPriceEgp == 0 && inc().customerRating == 0 && empPayOk() && frTs()
@@ -2510,7 +2516,7 @@ service cloud.firestore {
   }
   match /waterTankerRequests/{requestId} {
    allow read: if ver() && (
-    meC() || scA('')
+    meC() || audTop()
     || (okPrt('waterTankerDrivers') && (
      isMe(ex().assignedDriverUid)
      || (eSt('dispatched_to_drivers') && (ex().targetDriverUid == '' || isMe(ex().targetDriverUid)))
@@ -2548,7 +2554,7 @@ service cloud.firestore {
   }
   match /carSaleListings/{listingId} {
    allow read: if eStI(['approved', 'reserved'])
-    || (ver() && isMe(ex().sellerId)) || scA('');
+    || (ver() && isMe(ex().sellerId)) || audTop();
    allow create: if ver() && isValidCarSaleListing(inc())
     && vid(listingId) && isMe(inc().sellerId) && iSt('pending_review') && emp3() && frTs();
    allow update: if ver() && kpTs()
@@ -2559,7 +2565,7 @@ service cloud.firestore {
    allow delete: if scCs();
   }
   match /carSaleInquiries/{inquiryId} {
-   allow read: if ver() && (isMe(ex().buyerId) || scA(''));
+   allow read: if ver() && (isMe(ex().buyerId) || audTop());
    allow create: if ver() && isValidCarSaleInquiry(inc())
     && vid(inquiryId) && isMe(inc().buyerId) && inc().sellerId != uid()
     && iSt('pending_supervisor') && emp2()
@@ -2633,7 +2639,7 @@ service cloud.firestore {
     && (resource == null ? (isMe(inc().recordedByUid) && frTs()) : (kpTs() && noChg(['recordedByUid', 'createdAt'])))));
   }
   match /apartmentListings/{listingId} {
-   allow read: if eStI(['approved', 'rented']) || (ver() && isMe(ex().ownerId)) || scA('');
+   allow read: if eStI(['approved', 'rented']) || (ver() && isMe(ex().ownerId)) || audTop();
    allow create: if ver() && isValidAptListing(inc())
     && vid(listingId) && isMe(inc().ownerId) && stP() && emp3() && frTs();
    allow update: if ver() && kpTs() && iStI(['pending', 'approved', 'rejected', 'rented']) && (
@@ -2652,7 +2658,7 @@ service cloud.firestore {
    allow delete: if ver() && (isMe(ex().ownerId) || scAp());
   }
   match /apartmentBookings/{bookingId} {
-   allow read: if ver() && (isMe(ex().renterId) || scA(''));
+   allow read: if ver() && (isMe(ex().renterId) || audTop());
    allow create: if ver() && isValidAptBooking(inc())
     && vid(bookingId) && isMe(inc().renterId) && inc().ownerId != uid()
     && stP() && emp2()
@@ -2666,11 +2672,7 @@ service cloud.firestore {
    allow delete: if scAp();
   }
   match /homeCareRequests/{requestId} {
-   allow read: if ver() && (
-    meC()
-    || (('assignedNurseUid' in ex()) && ex().assignedNurseUid != '' && isMe(ex().assignedNurseUid))
-    || scA('')
-   );
+   allow read: if ver() && (meC() || ex().get('assignedNurseUid', '') == uid() || audTop());
    allow create: if ver() && isValidHomeCare(inc())
     && vid(requestId) && meIncC() && iSt('pending_review')
     && inc().customerRating == 0 && oEmp('assignedNurseUid')
@@ -2684,7 +2686,7 @@ service cloud.firestore {
      'status', 'nurseNetPriceEgp', 'appFeePercent', 'appFeeAmountEgp', 'customerTotalEgp',
      'assignedNurseUid', 'assignedNurseName', 'assignedNursePhone', 'supervisorNote', 'handledByName', 'updatedAt'
     ]))
-    || (('assignedNurseUid' in ex()) && isMe(ex().assignedNurseUid)
+    || (ex().get('assignedNurseUid', '') == uid()
      && eStI(['assigned', 'on_the_way', 'arrived'])
      && iStI(['on_the_way', 'arrived', 'completed']) && chgSt())
     || cCanc(['pending_review', 'assigned'])
@@ -2693,11 +2695,7 @@ service cloud.firestore {
    allow delete: if hSc('sanad_home_care');
   }
   match /cleaningRequests/{requestId} {
-   allow read: if ver() && (
-    meC()
-    || (('assignedProviderUid' in ex()) && ex().assignedProviderUid != '' && isMe(ex().assignedProviderUid))
-    || scA('')
-   );
+   allow read: if ver() && (meC() || ex().get('assignedProviderUid', '') == uid() || audTop());
    allow create: if ver() && isValidCleaning(inc())
     && vid(requestId) && meIncC() && iSt('pending_review')
     && inc().settlementStatus == 'unsettled' && inc().completionPhotoUrls.size() == 0
@@ -2715,7 +2713,7 @@ service cloud.firestore {
      'assignedProviderUid', 'assignedTeamName', 'assignedTeamPhone', 'completionPhotoUrls', 'settlementStatus',
      'supervisorNote', 'handledByName', 'updatedAt'
     ]))
-    || (('assignedProviderUid' in ex()) && isMe(ex().assignedProviderUid)
+    || (ex().get('assignedProviderUid', '') == uid()
      && eStI(['confirmed', 'on_the_way', 'arrived', 'in_progress'])
      && iStI(['on_the_way', 'arrived', 'in_progress', 'completed'])
      && chg(['status', 'completionPhotoUrls', 'updatedAt']))
@@ -2733,11 +2731,7 @@ service cloud.firestore {
    allow write: if hSc('sanad_laundry') && (request.resource == null || (vid(configId) && isValidLaundryPricing(inc()) && uNow()));
   }
   match /laundryRequests/{requestId} {
-   allow read: if ver() && (
-    meC()
-    || (('assignedProviderUid' in ex()) && ex().assignedProviderUid != '' && isMe(ex().assignedProviderUid))
-    || scA('')
-   );
+   allow read: if ver() && (meC() || ex().get('assignedProviderUid', '') == uid() || audTop());
    allow create: if ver() && isValidLaundryRequest(inc())
     && vid(requestId) && meIncC() && iSt('pending_review')
     && inc().customerRating == 0 && inc().pickupCourierName == '' && inc().returnCourierName == ''
@@ -2754,17 +2748,16 @@ service cloud.firestore {
      'itemsSubtotalEgp', 'expressFeeEgp', 'deliveryFeeEgp', 'customerTotalEgp',
      'supervisorNote', 'handledByName', 'updatedAt'
     ]))
-    || (('assignedProviderUid' in ex()) && ex().assignedProviderUid != '' && isMe(ex().assignedProviderUid)
+    || (ex().get('assignedProviderUid', '') == uid()
      && eStI(['pending_review', 'pickup_dispatched', 'washing'])
-     && iStI(['washing', 'ready_for_return'])
-     && chg(['status', 'updatedAt']))
+     && iStI(['washing', 'ready_for_return']) && chgSt())
     || cCanc(['pending_review'])
     || cRate('completed')
    );
    allow delete: if hSc('sanad_laundry');
   }
   match /apartmentWantedRequests/{requestId} {
-   allow read: if eStI(['approved', 'matched', 'fulfilled']) || (ver() && isMe(ex().requesterId)) || scA('');
+   allow read: if eStI(['approved', 'matched', 'fulfilled']) || (ver() && isMe(ex().requesterId)) || audTop();
    allow create: if ver() && isValidAptWanted(inc())
     && vid(requestId) && isMe(inc().requesterId) && stP() && emp3() && frTs();
    allow update: if ver() && kpTs()
@@ -2806,7 +2799,7 @@ service cloud.firestore {
    );
   }
   match /apartmentBookingSummaries/{bookingId} {
-   allow read: if (ver() && (isMe(ex().ownerId) || isMe(ex().renterId))) || scA('');
+   allow read: if (ver() && (isMe(ex().ownerId) || isMe(ex().renterId))) || audTop();
    allow create: if ver() && isValidAptOwnerSummary(inc())
     && vid(bookingId) && isMe(inc().renterId) && inc().ownerId != uid()
     && stP() && inc().supervisorNote == ''
@@ -2819,19 +2812,19 @@ service cloud.firestore {
    allow delete: if scAp();
   }
   match /homeCareNurses/{providerId} {
-   allow read: if (ver() && isMe(ex().uid)) || scA('');
+   allow read: if (ver() && isMe(ex().uid)) || audTop();
    allow create: if ver() && isValidHomeCareNurse(inc()) && okPrvCr(providerId);
    allow update: if ver() && okPrvUp('sanad_home_care');
    allow delete: if ver() && (hSc('sanad_home_care') || (isMe(ex().uid) && eStI(['pending', 'rejected'])));
   }
   match /cleaningProviders/{providerId} {
-   allow read: if (ver() && isMe(ex().uid)) || scA('');
+   allow read: if (ver() && isMe(ex().uid)) || audTop();
    allow create: if ver() && isValidCleaningProvider(inc()) && okPrvCr(providerId);
    allow update: if ver() && okPrvUp('sanad_cleaning');
    allow delete: if ver() && (hSc('sanad_cleaning') || (isMe(ex().uid) && eStI(['pending', 'rejected'])));
   }
   match /laundryProviders/{providerId} {
-   allow read: if (ver() && isMe(ex().uid)) || scA('');
+   allow read: if (ver() && isMe(ex().uid)) || audTop();
    allow create: if ver() && isValidLaundryProvider(inc()) && okPrvCr(providerId);
    allow update: if ver() && okPrvUp('sanad_laundry');
    allow delete: if ver() && (hSc('sanad_laundry') || (isMe(ex().uid) && eStI(['pending', 'rejected'])));
@@ -3059,7 +3052,7 @@ service cloud.firestore {
     && inc().customerId == ex().customerId && inc().amount == ex().amount
     && inc().paymentMethod == ex().paymentMethod && inc().voucherCode == ex().voucherCode
     && (
-     (meC() && eSt('pending') && iSt('cancelled') && chg(['status', 'updatedAt']))
+     (meC() && eSt('pending') && stC() && chgSt())
      || mUp()
      || (scFin('store_ops') && (
       (!eSt('paid_out') && iStI(['approved', 'invoice_rejected', 'cancelled']))

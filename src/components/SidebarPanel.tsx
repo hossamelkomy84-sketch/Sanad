@@ -23,6 +23,7 @@ import {
 import { UserProfile } from '../types';
 import { ActivePage } from './StoreHeader';
 import { PWAInstallButton } from './PWAInstallButton';
+import { CustomerQuickTourButton } from './CustomerQuickTourModal';
 import { PartnerShowcaseItem } from './WebsiteSections';
 import { LanguageToggleButton } from './LanguageToggleButton';
 import { ThemeColorPicker } from './ThemeColorPicker';
@@ -189,6 +190,13 @@ export function SidebarPanel({
               className={`w-3.5 h-3.5 transition-transform ${partnersOpen ? 'rotate-180' : ''}`}
             />
           </button>
+
+          {/* 30-Second Interactive Customer Quick Tour */}
+          <CustomerQuickTourButton
+            variant="sidebar"
+            onNavigate={onNavigate}
+            onAfterNavigate={onCloseMobile}
+          />
 
           {/* Group Office Order Shortcut */}
           <button

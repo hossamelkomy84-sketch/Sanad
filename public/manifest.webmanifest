@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "شركة سند للتوريدات والتجارة الإلكترونية",
+  "name": "سند — كل خدماتك ومقاضيك في مطروح",
   "short_name": "سند",
-  "description": "متجر شركة سند للموظفين والشركات — تسوق ميسر طبقاً لأحكام الشريعة الإسلامية.",
+  "description": "منصة سند الشاملة في مطروح: سوبر ماركت، مطاعم وحلويات، سند كار ومشاوير، صيانة وحرفيين، عيادات وصيدليات، شقق وشواطئ، مع خيارات دفع مرنة وتقسيط للموظفين طبقاً لأحكام الشريعة الإسلامية.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
@@ -12,14 +12,8 @@
   "background_color": "#F4F5F6",
   "theme_color": "#D9530F",
   "prefer_related_applications": false,
-  "categories": ["shopping", "food", "lifestyle"],
+  "categories": ["shopping", "food", "lifestyle", "utilities"],
   "shortcuts": [
-    {
-      "name": "عروض اليوم",
-      "short_name": "العروض",
-      "url": "/#/offers",
-      "icons": [{ "src": "/pwa-192x192-v2.png", "sizes": "192x192", "type": "image/png" }]
-    },
     {
       "name": "المطاعم والكافيهات",
       "short_name": "المطاعم",
@@ -27,13 +21,25 @@
       "icons": [{ "src": "/pwa-192x192-v2.png", "sizes": "192x192", "type": "image/png" }]
     },
     {
-      "name": "تتبع الطلب",
-      "short_name": "تتبع الطلب",
-      "url": "/#/track",
+      "name": "سند كار والمشاوير",
+      "short_name": "سند كار",
+      "url": "/#/sanad-car",
       "icons": [{ "src": "/pwa-192x192-v2.png", "sizes": "192x192", "type": "image/png" }]
     },
     {
-      "name": "طلباتي",
+      "name": "الصيانة والحرفيين",
+      "short_name": "الصيانة",
+      "url": "/#/sanad-craftsman",
+      "icons": [{ "src": "/pwa-192x192-v2.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "جميع خدمات سند",
+      "short_name": "الخدمات",
+      "url": "/#/services",
+      "icons": [{ "src": "/pwa-192x192-v2.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "طلباتي وتتبع الطلب",
       "short_name": "طلباتي",
       "url": "/#/orders",
       "icons": [{ "src": "/pwa-192x192-v2.png", "sizes": "192x192", "type": "image/png" }]

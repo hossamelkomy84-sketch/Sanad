@@ -38,6 +38,7 @@ import {
 import { CategoryId, StoreCategory, UserProfile } from '../types';
 import { triggerHaptic } from '../utils/appExperience';
 import { PWAInstallButton } from './PWAInstallButton';
+import { CustomerQuickTourButton } from './CustomerQuickTourModal';
 import { LanguageToggleButton } from './LanguageToggleButton';
 import { ThemeColorPicker } from './ThemeColorPicker';
 import { useLanguage } from '../i18n/LanguageContext';
@@ -1112,6 +1113,11 @@ export function StoreHeader({
         <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           {/* Desktop-only PWA & Owner Announcement buttons */}
           <div className="hidden lg:flex items-center gap-1 shrink-0">
+            <CustomerQuickTourButton
+              variant="header"
+              onNavigate={onNavigate}
+              onAfterNavigate={() => onToggleCategories(false)}
+            />
             <PWAInstallButton variant="header" />
 
             {canOpenOpsOwner && (
@@ -1314,6 +1320,14 @@ export function StoreHeader({
             className="lg:hidden border-t border-slate-100 bg-slate-50/95 overflow-hidden"
           >
             <div className="max-w-[1600px] mx-auto px-2.5 sm:px-5 py-2.5 flex flex-wrap items-center justify-center sm:justify-start gap-2">
+              <CustomerQuickTourButton
+                variant="header"
+                onNavigate={onNavigate}
+                onAfterNavigate={() => {
+                  setMobileToolsOpen(false);
+                  onToggleCategories(false);
+                }}
+              />
               <PWAInstallButton variant="header" />
 
               {canOpenOpsOwner && (
