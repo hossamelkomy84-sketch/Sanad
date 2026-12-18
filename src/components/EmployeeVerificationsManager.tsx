@@ -131,19 +131,28 @@ export function EmployeeVerificationsManager({
   function getResolvedDraftLimit(record: EmployeeVerification): number {
     const raw = creditLimitDrafts[record.id];
     const parsed = raw !== undefined ? Number(raw) : record.approvedCreditLimitEgp;
-    if (typeof parsed === 'number' && Number.isFinite(parsed) && parsed >= 500 && parsed <= 500000) {
-      return Math.round(parsed);
+    if (typeof parsed === 'number' && Number.isFinite(parsed)) {
+      if (parsed === 0) return 0;
+      if (parsed >= 500 && parsed <= 500000) return Math.round(parsed);
     }
-    return DEFAULT_MONTHLY_CREDIT_LIMIT_EGP;
+    return 0;
   }
 
-  async function handleSaveIndividualCreditLimit(record: EmployeeVerification) {
+  async function handleSaveIndividualCreditLimit(
+    record: EmployeeVerification,
+    overrideLimit?: number
+  ) {
+    if (!isSiteOwner) {
+      setErrorMsg('منح أو تعديل الحد الائتماني حصري لمالك الموقع فقط.');
+      return;
+    }
     if (busyRef.current) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setErrorMsg('لا يوجد اتصال بالإنترنت حالياً. يرجى التأكد من الاتصال ثم إعادة المحاولة.');
       return;
     }
-    const safeLimit = getResolvedDraftLimit(record);
+    const safeLimit =
+      typeof overrideLimit === 'number' ? overrideLimit : getResolvedDraftLimit(record);
     busyRef.current = true;
     setBusyId(record.id);
     setFeedback(null);
@@ -154,15 +163,26 @@ export function EmployeeVerificationsManager({
         reviewedBy: reviewerUid,
         updatedAt: serverTimestamp(),
       });
+      try {
+        await updateDoc(doc(db, 'users', record.id), {
+          customCreditLimitEgp: safeLimit,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Non-fatal if user doc doesn't exist yet
+      }
+      setCreditLimitDrafts((prev) => ({ ...prev, [record.id]: String(safeLimit) }));
       setFeedback(
-        `تم تحديث الحد الائتماني المتجدد للموظف «${record.fullName}» إلى ${formatEGP(safeLimit)} بنجاح ✓`
+        safeLimit === 0
+          ? `تم إلغاء الحد الائتماني للموظف «${record.fullName}» (0 ج.م) بنجاح ✓`
+          : `تم تحديث الحد الائتماني المتجدد للموظف «${record.fullName}» إلى ${formatEGP(safeLimit)} بنجاح ✓`
       );
     } catch (err) {
       console.error('Failed to update individual credit limit:', err);
       const code = (err as { code?: string })?.code;
       setErrorMsg(
         code === 'permission-denied'
-          ? 'ليس لديك صلاحية لتعديل هذا السجل حالياً (ربما تم إحالته إلى صاحب الموقع).'
+          ? 'ليس لديك صلاحية لتعديل هذا السجل حالياً (منح الحد الائتماني حصري لصاحب الموقع).'
           : 'تعذر حفظ تعديل الحد الائتماني حالياً. يرجى التحقق من الاتصال والمحاولة مرة أخرى.'
       );
     } finally {
@@ -187,7 +207,7 @@ export function EmployeeVerificationsManager({
     setErrorMsg(null);
 
     const isEscalating = nextStatus === 'suspended';
-    const approvedLimit = getResolvedDraftLimit(record);
+    const approvedLimit = isSiteOwner ? getResolvedDraftLimit(record) : 0;
 
     try {
       const updatePayload: Record<string, unknown> = {
@@ -198,16 +218,28 @@ export function EmployeeVerificationsManager({
         escalatedBy: isEscalating ? reviewerUid : '',
         updatedAt: serverTimestamp(),
       };
-      if (nextStatus === 'verified') {
+      if (nextStatus === 'verified' && isSiteOwner) {
         updatePayload.approvedCreditLimitEgp = approvedLimit;
       }
 
       await updateDoc(doc(db, 'employeeVerifications', record.id), updatePayload);
+      if (nextStatus === 'verified' && isSiteOwner) {
+        try {
+          await updateDoc(doc(db, 'users', record.id), {
+            customCreditLimitEgp: approvedLimit,
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Non-fatal if user doc is missing
+        }
+      }
       setActionDraftId(null);
       setReasonDraft('');
       setFeedback(
         nextStatus === 'verified'
-          ? `تمت الموافقة وتنزيل الحد المتجدد (${formatEGP(approvedLimit)}) وتفعيل حساب «${record.fullName}» بنجاح ✓`
+          ? isSiteOwner && approvedLimit > 0
+            ? `تمت الموافقة ومنح الحد المتجدد (${formatEGP(approvedLimit)}) وتفعيل حساب «${record.fullName}» بنجاح ✓`
+            : `تم توثيق هوية الموظف «${record.fullName}» بنجاح بدون حد ائتماني (0 ج.م) لحين منحه من قِبل المالك ✓`
           : nextStatus === 'suspended'
             ? `تم تعليق عملية العميل «${record.fullName}» وإرسالها فوراً إلى صاحب الموقع للبتّ في أمرها.`
             : `تم رفض الطلب وإرسال السبب للعميل «${record.fullName}» لإعادة التصوير.`
@@ -667,75 +699,92 @@ export function EmployeeVerificationsManager({
                   </div>
                 ) : !isDraftingAction ? (
                   <div className="space-y-3 pt-1">
-                    {/* Individual Revolving Credit Limit Control */}
-                    <div className="p-3.5 rounded-xl bg-emerald-50/60 border border-emerald-200 space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-950">
-                          <Wallet className="w-4 h-4 text-emerald-700" />
-                          <span>الحد الائتماني المتجدد للموظف (ج.م)</span>
-                        </span>
-                        {typeof record.approvedCreditLimitEgp === 'number' && (
-                          <span className="text-[11px] font-mono-nums font-bold text-emerald-800 bg-white border border-emerald-200 px-2 py-0.5 rounded-md">
-                            الحد الحالي: {formatEGP(record.approvedCreditLimitEgp)}
+                    {/* Individual Revolving Credit Limit Control (Site Owner Only) */}
+                    {isSiteOwner ? (
+                      <div className="p-3.5 rounded-xl bg-emerald-50/60 border border-emerald-200 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-950">
+                            <Wallet className="w-4 h-4 text-emerald-700" />
+                            <span>منح الحد الائتماني للموظف (حصري لمالك الموقع)</span>
                           </span>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        <input
-                          type="number"
-                          min={500}
-                          max={500000}
-                          step={250}
-                          value={
-                            creditLimitDrafts[record.id] ??
-                            String(record.approvedCreditLimitEgp ?? DEFAULT_MONTHLY_CREDIT_LIMIT_EGP)
-                          }
-                          onChange={(e) =>
-                            setCreditLimitDrafts((prev) => ({
-                              ...prev,
-                              [record.id]: e.target.value,
-                            }))
-                          }
-                          aria-label={`الحد الائتماني للموظف ${record.fullName}`}
-                          className="w-32 font-mono-nums text-xs font-bold px-3 py-2 bg-white border border-emerald-300 rounded-lg focus:outline-none focus:border-[#C86D24]"
-                        />
-
-                        <div className="flex flex-wrap items-center gap-1">
-                          {[3000, 5000, 8000, 10000, 15000].map((preset) => (
-                            <button
-                              key={preset}
-                              type="button"
-                              onClick={() =>
-                                setCreditLimitDrafts((prev) => ({
-                                  ...prev,
-                                  [record.id]: String(preset),
-                                }))
-                              }
-                              className="px-2 py-1 text-[11px] font-mono-nums font-semibold rounded-md bg-white border border-slate-200 hover:border-emerald-500 text-slate-700 cursor-pointer"
-                            >
-                              {preset.toLocaleString('en-US')}
-                            </button>
-                          ))}
+                          <span className="text-[11px] font-mono-nums font-bold text-emerald-800 bg-white border border-emerald-200 px-2 py-0.5 rounded-md">
+                            الحد الحالي: {formatEGP(record.approvedCreditLimitEgp ?? 0)}
+                          </span>
                         </div>
 
-                        {record.status === 'verified' && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => void handleSaveIndividualCreditLimit(record)}
-                            className="px-3 py-2 bg-[#13202C] hover:bg-[#C86D24] text-white text-xs font-bold rounded-lg disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
-                          >
-                            {isBusy ? 'جاري الحفظ...' : 'حفظ تعديل الحد'}
-                          </button>
-                        )}
-                      </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="number"
+                            min={0}
+                            max={500000}
+                            step={250}
+                            value={
+                              creditLimitDrafts[record.id] ??
+                              String(record.approvedCreditLimitEgp ?? DEFAULT_MONTHLY_CREDIT_LIMIT_EGP)
+                            }
+                            onChange={(e) =>
+                              setCreditLimitDrafts((prev) => ({
+                                ...prev,
+                                [record.id]: e.target.value,
+                              }))
+                            }
+                            aria-label={`الحد الائتماني للموظف ${record.fullName}`}
+                            className="w-32 font-mono-nums text-xs font-bold px-3 py-2 bg-white border border-emerald-300 rounded-lg focus:outline-none focus:border-[#C86D24]"
+                          />
 
-                      <p className="text-[11px] text-emerald-900/80 leading-relaxed">
-                        حد متجدد تلقائياً: ينقص بقيمة الطلب عند الشراء، ويعود كل قسط يسدده الموظف
-                        (الأول ثم الثاني ثم الثالث) مباشرة لرصيده المتاح.
-                      </p>
-                    </div>
+                          <div className="flex flex-wrap items-center gap-1">
+                            {[0, 3000, 5000, 8000, 10000, 15000].map((preset) => (
+                              <button
+                                key={preset}
+                                type="button"
+                                onClick={() =>
+                                  setCreditLimitDrafts((prev) => ({
+                                    ...prev,
+                                    [record.id]: String(preset),
+                                  }))
+                                }
+                                className="px-2 py-1 text-[11px] font-mono-nums font-semibold rounded-md bg-white border border-slate-200 hover:border-emerald-500 text-slate-700 cursor-pointer"
+                              >
+                                {preset === 0 ? '0 (إلغاء)' : preset.toLocaleString('en-US')}
+                              </button>
+                            ))}
+                          </div>
+
+                          {record.status === 'verified' && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleSaveIndividualCreditLimit(record)}
+                                className="px-3 py-2 bg-[#13202C] hover:bg-[#C86D24] text-white text-xs font-bold rounded-lg disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
+                              >
+                                {isBusy ? 'جاري الحفظ...' : 'حفظ تعديل الحد'}
+                              </button>
+                              {(record.approvedCreditLimitEgp ?? 0) > 0 && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleSaveIndividualCreditLimit(record, 0)}
+                                  className="px-2.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold rounded-lg disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
+                                >
+                                  إلغاء الحد (0 ج.م)
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </div>
+
+                        <p className="text-[11px] text-emerald-900/80 leading-relaxed">
+                          الحد الائتماني الافتراضي 0 ج.م ولا يُمنح لأي موظف أو مشرف إلا بقرار مباشر
+                          من مالك الموقع.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 text-[11px] text-amber-950 font-semibold leading-relaxed">
+                        اعتماد التوثيق هنا يوثّق بيانات الموظف فقط <strong>بدون حد ائتماني (0 ج.م)</strong>{' '}
+                        — منح أو تفعيل الحد الائتماني حصري لمالك الموقع فقط.
+                      </div>
+                    )}
 
                     <div className="flex flex-wrap items-center gap-2">
                     {record.status !== 'verified' && (
@@ -749,9 +798,11 @@ export function EmployeeVerificationsManager({
                         <span>
                           {isBusy
                             ? 'جاري التنفيذ...'
-                            : isSiteOwner && record.escalatedToOwner
-                              ? `قرار صاحب الموقع: موافقة وتنزيل ${formatEGP(getResolvedDraftLimit(record))} ✓`
-                              : `موافقة وتنزيل حد ${formatEGP(getResolvedDraftLimit(record))} وتفعيل الحساب ✓`}
+                            : isSiteOwner
+                              ? getResolvedDraftLimit(record) > 0
+                                ? `قرار صاحب الموقع: موافقة ومنح ${formatEGP(getResolvedDraftLimit(record))} ✓`
+                                : 'اعتماد التوثيق (بدون حد ائتماني حالياً) ✓'
+                              : 'اعتماد التوثيق فقط (الحد الائتماني بقرار المالك) ✓'}
                         </span>
                       </button>
                     )}

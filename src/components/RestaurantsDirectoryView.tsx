@@ -489,11 +489,11 @@ export function RestaurantsDirectoryView({
                   parentRestaurant?.name || offer.merchantShopName || 'مطعم مشارك';
                 const restaurantLogo =
                   parentRestaurant?.logoUrl || parentRestaurant?.imageUrl;
-                const finalPrice = calculateFinalUnitPrice(offer.basePrice, paymentMethod);
+                const finalPrice = calculateFinalUnitPrice(offer.basePrice, paymentMethod, offer.category);
                 const compareFinalPrice =
                   typeof offer.compareAtBasePrice === 'number' &&
                   offer.compareAtBasePrice > offer.basePrice
-                    ? calculateFinalUnitPrice(offer.compareAtBasePrice, paymentMethod)
+                    ? calculateFinalUnitPrice(offer.compareAtBasePrice, paymentMethod, offer.category)
                     : null;
                 const savingsAmount =
                   compareFinalPrice && compareFinalPrice > finalPrice

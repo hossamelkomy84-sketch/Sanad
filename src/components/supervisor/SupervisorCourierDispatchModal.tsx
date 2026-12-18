@@ -166,13 +166,13 @@ export function SupervisorCourierDispatchModal({
                 اختر مندوب التوصيل (مرتّب تلقائياً حسب المنطقة وأقل ضغط طلبات):
               </h3>
               <span className="text-[11px] text-slate-500">
-                ({couriers.filter((c) => c.active).length} مندوب متاح)
+                ({rankedModalCouriers.length} دليفري مسجّل)
               </span>
             </div>
 
             {rankedModalCouriers.length === 0 ? (
               <div className="bg-slate-50 border border-dashed border-slate-300 rounded-xl p-5 text-center text-xs text-slate-600">
-                لا يوجد مناديب توصيل مفعّلون حالياً. يمكنك قبول طلبات الانضمام من «حساب المندوب» أو إضافة مندوب جديد من «لوحة صاحب الموقع».
+                لا يوجد مناديب دليفري مسجلون حالياً. أي شخص يسجل نفسه في «حساب الدليفري» سيظهر هنا تلقائياً.
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-60 overflow-y-auto pl-0.5">
@@ -195,6 +195,11 @@ export function SupervisorCourierDispatchModal({
                           <span className="font-display text-xs sm:text-sm font-extrabold text-[#13202C] truncate">
                             {courier.name}
                           </span>
+                          {!courier.active && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-[#9A4E12] border border-amber-300 text-[10px] font-bold">
+                              سيفعّل تلقائياً
+                            </span>
+                          )}
                           {cRating && (
                             <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100 text-[#9A4E12] text-[10px] font-mono-nums font-extrabold">
                               <Star className="w-3 h-3 text-amber-500 fill-amber-400" />

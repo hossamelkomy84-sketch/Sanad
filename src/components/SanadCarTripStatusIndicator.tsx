@@ -48,13 +48,18 @@ interface MilestoneNode {
 function toMillis(ts: unknown): number {
   if (!ts) return 0;
   if (typeof ts === 'number' && Number.isFinite(ts)) return ts;
-  if (typeof ts === 'object' && ts !== null && 'toMillis' in ts) {
-    const fn = (ts as { toMillis?: () => number }).toMillis;
-    if (typeof fn === 'function') return fn();
-  }
-  if (typeof ts === 'object' && ts !== null && 'seconds' in ts) {
-    const sec = (ts as { seconds?: number }).seconds;
-    if (typeof sec === 'number') return sec * 1000;
+  if (typeof ts === 'object' && ts !== null) {
+    const obj = ts as { toMillis?: () => number; seconds?: number };
+    if (typeof obj.toMillis === 'function') {
+      try {
+        return obj.toMillis();
+      } catch {
+        // Fallback to seconds below
+      }
+    }
+    if (typeof obj.seconds === 'number' && Number.isFinite(obj.seconds)) {
+      return obj.seconds * 1000;
+    }
   }
   return 0;
 }
@@ -155,6 +160,8 @@ export function SanadCarTripStatusIndicator(props: SanadCarTripStatusIndicatorPr
       ];
 
       const hasDriverCoords =
+        Number.isFinite(ride.driverLat) &&
+        Number.isFinite(ride.driverLng) &&
         ride.driverLat !== 0 &&
         ride.driverLng !== 0 &&
         isInsideMatrouhGovernorate(ride.driverLat, ride.driverLng);
@@ -162,13 +169,21 @@ export function SanadCarTripStatusIndicator(props: SanadCarTripStatusIndicatorPr
       let liveDistanceKm: number | null = null;
       let liveDistanceTarget: 'pickup' | 'dropoff' | null = null;
       if (hasDriverCoords) {
-        if (stage === 'on_the_way') {
+        if (
+          stage === 'on_the_way' &&
+          Number.isFinite(ride.pickupLat) &&
+          Number.isFinite(ride.pickupLng)
+        ) {
           liveDistanceKm = haversineDistanceKm(
             { lat: ride.driverLat, lng: ride.driverLng },
             { lat: ride.pickupLat, lng: ride.pickupLng }
           );
           liveDistanceTarget = 'pickup';
-        } else if (stage === 'trip_started') {
+        } else if (
+          stage === 'trip_started' &&
+          Number.isFinite(ride.dropoffLat) &&
+          Number.isFinite(ride.dropoffLng)
+        ) {
           liveDistanceKm = haversineDistanceKm(
             { lat: ride.driverLat, lng: ride.driverLng },
             { lat: ride.dropoffLat, lng: ride.dropoffLng }

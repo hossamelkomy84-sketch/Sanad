@@ -612,7 +612,7 @@ export function SearchAutocompleteInput({
                   <span>منتجات شائعة ومقترحة لك</span>
                 </div>
                 {trendingProducts.map((product, idx) => {
-                  const unitPrice = calculateFinalUnitPrice(product.basePrice, paymentMethod);
+                  const unitPrice = calculateFinalUnitPrice(product.basePrice, paymentMethod, product.category);
                   const isHighlighted = idx === activeIndex;
                   const isAdded = justAddedId === product.id;
                   return (
@@ -721,7 +721,7 @@ export function SearchAutocompleteInput({
                   </div>
 
                   {productSuggestions.map((product, idx) => {
-                    const unitPrice = calculateFinalUnitPrice(product.basePrice, paymentMethod);
+                    const unitPrice = calculateFinalUnitPrice(product.basePrice, paymentMethod, product.category);
                     const isHighlighted = idx === activeIndex;
                     const outOfStock = product.stock <= 0;
                     const isAdded = justAddedId === product.id;

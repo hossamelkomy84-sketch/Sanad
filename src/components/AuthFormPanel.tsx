@@ -18,6 +18,7 @@ import {
   KeyRound,
   Lock,
   Mail,
+  MapPin,
   MessageSquareText,
   Phone,
   Shield,
@@ -64,6 +65,7 @@ export function AuthFormPanel({ onAuthSuccess }: AuthFormPanelProps) {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState(hint.email || '');
   const [phone, setPhone] = useState(hint.phone || '');
+  const [detailedAddress, setDetailedAddress] = useState(hint.detailedAddress || '');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -88,6 +90,7 @@ export function AuthFormPanel({ onAuthSuccess }: AuthFormPanelProps) {
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [emailProviderDisabled, setEmailProviderDisabled] = useState(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const passwordInputRef = useRef<HTMLInputElement>(null);
 
@@ -152,7 +155,19 @@ export function AuthFormPanel({ onAuthSuccess }: AuthFormPanelProps) {
   async function handleGoogleSignIn(loginHintEmail?: string) {
     setGoogleLoading(true);
     setErrorMsg(null);
+    setEmailProviderDisabled(false);
     setSuccessMsg(null);
+    // Preserve any registration details the user already typed before switching to Google Sign-In
+    const typedName = fullName.trim();
+    const typedPhone = phone.trim();
+    const typedAddress = detailedAddress.trim();
+    if (typedName || typedPhone || typedAddress) {
+      saveLastAuthHint({
+        ...(typedName ? { displayName: typedName } : {}),
+        ...(typedPhone ? { phone: typedPhone } : {}),
+        ...(typedAddress ? { detailedAddress: typedAddress } : {}),
+      });
+    }
     // Keep user-gesture activation synchronous — NEVER await before signInWithPopup!
     setAutoLoginEnabled(rememberMe);
     try {
@@ -165,9 +180,11 @@ export function AuthFormPanel({ onAuthSuccess }: AuthFormPanelProps) {
         void applyAuthPersistence(false);
       }
       setBiometricSessionUnlocked(true);
-      const displayName = cred.user.displayName || undefined;
+      const displayName = typedName || cred.user.displayName || undefined;
       saveLastAuthHint({
         email: cred.user.email || undefined,
+        ...(typedPhone ? { phone: typedPhone } : {}),
+        ...(typedAddress ? { detailedAddress: typedAddress } : {}),
         displayName,
         provider: 'google',
       });
@@ -276,6 +293,8 @@ export function AuthFormPanel({ onAuthSuccess }: AuthFormPanelProps) {
       }
       onAuthSuccess?.();
     } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      setEmailProviderDisabled(code === 'auth/operation-not-allowed');
       setErrorMsg(mapFirebaseAuthError(err));
     } finally {
       setLoading(false);
@@ -287,6 +306,7 @@ export function AuthFormPanel({ onAuthSuccess }: AuthFormPanelProps) {
     const cleanName = fullName.trim();
     const cleanEmail = email.trim();
     const cleanPhone = phone.trim();
+    const cleanAddress = detailedAddress.trim();
 
     if (cleanName.length < 2) {
       setErrorMsg('يرجى إدخال الاسم الكامل (حرفان على الأقل).');
@@ -296,8 +316,12 @@ export function AuthFormPanel({ onAuthSuccess }: AuthFormPanelProps) {
       setErrorMsg('يرجى إدخال بريد إلكتروني صحيح.');
       return;
     }
-    if (cleanPhone.length < 8) {
-      setErrorMsg('يرجى إدخال رقم هاتف صحيح ليُستخدم في التواصل واسترجاع الحساب عند الحاجة.');
+    if (cleanPhone.replace(/\D/g, '').length < 8) {
+      setErrorMsg('يرجى إدخال رقم هاتف صحيح (8 أرقام على الأقل) للتواصل واسترجاع الحساب.');
+      return;
+    }
+    if (cleanAddress.length < 5) {
+      setErrorMsg('يرجى إدخال العنوان بالتفصيل (5 أحرف على الأقل) حتى نتمكن من التعرف على مكانك.');
       return;
     }
     if (password.length < 6) {
@@ -326,6 +350,7 @@ export function AuthFormPanel({ onAuthSuccess }: AuthFormPanelProps) {
       saveLastAuthHint({
         email: cleanEmail,
         phone: cleanPhone,
+        detailedAddress: cleanAddress,
         displayName: cleanName,
         provider: 'password',
       });
@@ -343,6 +368,18 @@ export function AuthFormPanel({ onAuthSuccess }: AuthFormPanelProps) {
       });
       onAuthSuccess?.();
     } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/operation-not-allowed') {
+        setEmailProviderDisabled(true);
+        saveLastAuthHint({
+          email: cleanEmail,
+          phone: cleanPhone,
+          detailedAddress: cleanAddress,
+          displayName: cleanName,
+        });
+      } else {
+        setEmailProviderDisabled(false);
+      }
       setErrorMsg(mapFirebaseAuthError(err));
     } finally {
       setLoading(false);
@@ -524,9 +561,24 @@ export function AuthFormPanel({ onAuthSuccess }: AuthFormPanelProps) {
 
       {/* Feedback banners */}
       {errorMsg && (
-        <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-3 leading-relaxed">
-          {errorMsg}
-        </p>
+        <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-3 space-y-2.5 leading-relaxed">
+          <p>{errorMsg}</p>
+          {emailProviderDisabled && (
+            <button
+              type="button"
+              disabled={googleLoading || loading}
+              onClick={() => handleGoogleSignIn(email.trim() || undefined)}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#13202C] hover:bg-[#1E3142] text-white text-xs font-extrabold rounded-xl disabled:opacity-50 transition-colors cursor-pointer"
+            >
+              <Shield className="w-4 h-4 text-[#F59E0B] shrink-0" />
+              <span>
+                {googleLoading
+                  ? 'جاري فتح حساب Google...'
+                  : 'إكمال إنشاء الحساب فوراً بحساب Google (بنفس بياناتك المدخلة)'}
+              </span>
+            </button>
+          )}
+        </div>
       )}
       {successMsg && (
         <div className="flex items-start gap-2 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl p-3 leading-relaxed">
@@ -655,6 +707,9 @@ export function AuthFormPanel({ onAuthSuccess }: AuthFormPanelProps) {
               {googleLoading ? 'جاري تسجيل الدخول...' : 'تسجيل الدخول باستخدام Google'}
             </span>
           </button>
+          <p className="text-[11px] text-slate-500 text-center leading-relaxed">
+            للمستخدمين الجدد بحساب Google: سيُطلب منك إدخال رقم التليفون والعنوان بالتفصيل للتواصل والتوصيل.
+          </p>
 
           {!storedBiometric && biometricSupported && (
             <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-500 pt-1">
@@ -723,6 +778,23 @@ export function AuthFormPanel({ onAuthSuccess }: AuthFormPanelProps) {
                 className="w-full text-sm text-right font-mono-nums px-3 py-2.5 bg-[#F8F9FA] border border-slate-200 rounded-lg focus:outline-none focus:border-[#C86D24] focus:bg-white"
               />
             </div>
+          </div>
+
+          <div>
+            <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 mb-1">
+              <MapPin className="w-3.5 h-3.5 text-slate-400" />
+              <span>العنوان بالتفصيل (لمعرفة مكانك وتوصيل طلباتك)</span>
+            </label>
+            <input
+              type="text"
+              required
+              minLength={5}
+              maxLength={400}
+              value={detailedAddress}
+              onChange={(e) => setDetailedAddress(e.target.value)}
+              placeholder="المحافظة، الحي، الشارع، رقم العقار والدور"
+              className="w-full text-sm px-3.5 py-2.5 bg-[#F8F9FA] border border-slate-200 rounded-lg focus:outline-none focus:border-[#C86D24] focus:bg-white"
+            />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -812,6 +884,9 @@ export function AuthFormPanel({ onAuthSuccess }: AuthFormPanelProps) {
               {googleLoading ? 'جاري التسجيل...' : 'أو التسجيل السريع بحساب Google'}
             </span>
           </button>
+          <p className="text-[11px] text-slate-500 text-center leading-relaxed">
+            عند التسجيل السريع بجوجل يلزم إدخال رقم التليفون والعنوان بالتفصيل في الخطوة التالية مباشرة.
+          </p>
         </form>
       )}
 

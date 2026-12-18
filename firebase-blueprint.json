@@ -930,6 +930,43 @@
           "type": "string",
           "format": "date-time"
         },
+        "restaurantPrepMinutes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 180
+        },
+        "restaurantPrepStartedAtMs": {
+          "type": "integer"
+        },
+        "restaurantPrepReadyAtMs": {
+          "type": "integer"
+        },
+        "restaurantPrepStatus": {
+          "type": "string",
+          "enum": [
+            "awaiting_prep",
+            "preparing",
+            "ready_for_pickup"
+          ]
+        },
+        "restaurantReadyNotified": {
+          "type": "boolean"
+        },
+        "deliveryStage": {
+          "type": "string",
+          "enum": [
+            "preparing_food",
+            "ready_at_restaurant",
+            "courier_dispatched_to_restaurant",
+            "courier_picked_up",
+            "on_the_way_to_customer",
+            "delivered"
+          ]
+        },
+        "pickedUpFromRestaurantAt": {
+          "type": "string",
+          "format": "date-time"
+        },
         "transferChannel": {
           "type": "string",
           "enum": [
@@ -1630,9 +1667,26 @@
           "enum": [
             "shop",
             "restaurant",
-            "cafe"
+            "cafe",
+            "pharmacy"
           ],
-          "description": "Type of partner business: standard shop, restaurant, or cafe."
+          "description": "Type of partner business: standard shop, restaurant, cafe, or pharmacy."
+        },
+        "accountLinkManaged": {
+          "type": "boolean",
+          "description": "True once the Site Owner explicitly manages linked user accounts for this entity."
+        },
+        "linkedAccountUids": {
+          "type": "array",
+          "description": "Owner-managed list of up to 10 user UIDs authorized to operate this merchant/restaurant/pharmacy."
+        },
+        "linkedAccountEmails": {
+          "type": "array",
+          "description": "Emails corresponding to linkedAccountUids."
+        },
+        "linkedAccounts": {
+          "type": "array",
+          "description": "Display metadata (uid, email, fullName, phone) for linked user accounts."
         },
         "shopImageUrl": {
           "type": "string",
@@ -2383,9 +2437,43 @@
         "totalUnits": {
           "type": "integer"
         },
+        "grossOrderTotal": {
+          "type": "number",
+          "description": "Gross subtotal of items ordered from this merchant before Sanad's 5% platform commission."
+        },
+        "appCommissionPercent": {
+          "type": "number",
+          "description": "Sanad platform commission percentage applied to this merchant order (5%)."
+        },
+        "appCommissionAmount": {
+          "type": "number",
+          "description": "Sanad platform commission amount in EGP deducted from grossOrderTotal."
+        },
         "merchantCostTotal": {
           "type": "number",
-          "description": "Total wholesale/base amount due to the merchant for the items withdrawn in this order."
+          "description": "Net amount due to the merchant (95% after Sanad 5% commission)."
+        },
+        "restaurantPrepMinutes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 180
+        },
+        "restaurantPrepStartedAtMs": {
+          "type": "integer"
+        },
+        "restaurantPrepReadyAtMs": {
+          "type": "integer"
+        },
+        "restaurantPrepStatus": {
+          "type": "string",
+          "enum": [
+            "awaiting_prep",
+            "preparing",
+            "ready_for_pickup"
+          ]
+        },
+        "restaurantReadyNotified": {
+          "type": "boolean"
         },
         "orderStatus": {
           "type": "string",
@@ -2473,11 +2561,30 @@
           "type": "string",
           "enum": [
             "motorcycle",
+            "tricycle",
             "car",
             "bicycle",
             "van",
             "other"
           ]
+        },
+        "vehicleOwnership": {
+          "type": "string",
+          "enum": [
+            "own_vehicle",
+            "company_vehicle"
+          ],
+          "description": "own_vehicle = 75% courier / 25% Sanad; company_vehicle = 25% courier / 75% Sanad."
+        },
+        "idCardFrontImageUrl": {
+          "type": "string",
+          "maxLength": 100000,
+          "description": "Required front photo of applicant national ID card."
+        },
+        "idCardBackImageUrl": {
+          "type": "string",
+          "maxLength": 100000,
+          "description": "Required back photo of applicant national ID card."
         },
         "notes": {
           "type": "string",
@@ -3093,6 +3200,18 @@
         "communityPartnerBadge": {
           "type": "boolean",
           "description": "Honorary Sanad Community Partner badge awarded to participating doctors."
+        },
+        "linkedAccountUids": {
+          "type": "array",
+          "description": "Owner-managed list of up to 10 user UIDs authorized to operate this doctor clinic."
+        },
+        "linkedAccountEmails": {
+          "type": "array",
+          "description": "Emails corresponding to linkedAccountUids."
+        },
+        "linkedAccounts": {
+          "type": "array",
+          "description": "Display metadata for linked doctor accounts."
         },
         "createdAt": {
           "type": "string",
@@ -3858,6 +3977,16 @@
           "type": "string",
           "maxLength": 400
         },
+        "idCardFrontImageUrl": {
+          "type": "string",
+          "maxLength": 100000,
+          "description": "Required front photo of Sanad Car driver national ID card."
+        },
+        "idCardBackImageUrl": {
+          "type": "string",
+          "maxLength": 100000,
+          "description": "Required back photo of Sanad Car driver national ID card."
+        },
         "status": {
           "type": "string",
           "enum": [
@@ -4083,6 +4212,30 @@
         },
         "totalFareEgp": {
           "type": "number"
+        },
+        "companyCommissionPercent": {
+          "type": "number",
+          "description": "Sanad company commission percentage deducted from totalFareEgp (default 10%)."
+        },
+        "companyCommissionEgp": {
+          "type": "number",
+          "description": "Sanad company commission amount in EGP deducted from totalFareEgp."
+        },
+        "driverNetEgp": {
+          "type": "number",
+          "description": "Driver net earnings in EGP after deducting Sanad company commission."
+        },
+        "commissionSettled": {
+          "type": "boolean",
+          "description": "Whether Sanad company has collected the commission from the captain for cash rides."
+        },
+        "commissionSettledAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "commissionSettledByName": {
+          "type": "string",
+          "maxLength": 120
         },
         "notes": {
           "type": "string",
@@ -6177,6 +6330,15 @@
           "type": "string",
           "minLength": 8,
           "maxLength": 25
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 240
         },
         "truckPlate": {
           "type": "string",
@@ -9125,6 +9287,22 @@
         "onboardedAt": {
           "type": "string",
           "format": "date-time"
+        },
+        "autoLinkedLabel": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "autoLinkedCollection": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "autoLinkedDocId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "autoLinkedTargetPage": {
+          "type": "string",
+          "maxLength": 40
         },
         "createdAt": {
           "type": "string",

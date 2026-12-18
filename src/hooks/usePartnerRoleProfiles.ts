@@ -26,7 +26,7 @@ export function usePartnerRoleProfiles(
   const [myHrRepLoaded, setMyHrRepLoaded] = useState(false);
   const [pendingCouriersCount, setPendingCouriersCount] = useState(0);
 
-  // Real-Time Current User Merchant Status Listener
+  // Real-Time Current User Merchant Status Listener (supports Owner-linked multi-account + legacy email-ID)
   useEffect(() => {
     if (!firebaseUser || !firebaseUser.email || !firebaseUser.emailVerified) {
       setMyMerchant(null);
@@ -36,25 +36,73 @@ export function usePartnerRoleProfiles(
 
     setMyMerchantLoaded(false);
     const merchantId = emailToId(firebaseUser.email);
-    const unsub = onSnapshot(
+    let legacyMerchant: Merchant | null = null;
+    let linkedMerchants: Merchant[] = [];
+    let legacyDone = false;
+    let linkedDone = false;
+
+    const recompute = () => {
+      const preferredLinked =
+        linkedMerchants.find((m) => m.status === 'approved') || linkedMerchants[0] || null;
+      if (preferredLinked) {
+        setMyMerchant(preferredLinked);
+      } else if (legacyMerchant && !legacyMerchant.accountLinkManaged) {
+        setMyMerchant(legacyMerchant);
+      } else {
+        setMyMerchant(null);
+      }
+      if (legacyDone && linkedDone) {
+        setMyMerchantLoaded(true);
+      }
+    };
+
+    const unsubLegacy = onSnapshot(
       doc(db, 'merchants', merchantId),
       (snap) => {
-        if (snap.exists()) {
-          setMyMerchant({ id: snap.id, ...(snap.data() as Omit<Merchant, 'id'>) });
-        } else {
-          setMyMerchant(null);
-        }
-        setMyMerchantLoaded(true);
+        legacyMerchant = snap.exists()
+          ? ({ id: snap.id, ...(snap.data() as Omit<Merchant, 'id'>) } as Merchant)
+          : null;
+        legacyDone = true;
+        recompute();
       },
       (err) => {
-        setMyMerchantLoaded(true);
+        legacyMerchant = null;
+        legacyDone = true;
+        recompute();
         if (err.code !== 'permission-denied') {
           handleFirestoreError(err, OperationType.GET, `merchants/${merchantId}`);
         }
       }
     );
 
-    return () => unsub();
+    const linkedQuery = query(
+      collection(db, 'merchants'),
+      where('linkedAccountUids', 'array-contains', firebaseUser.uid)
+    );
+    const unsubLinked = onSnapshot(
+      linkedQuery,
+      (snap) => {
+        linkedMerchants = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<Merchant, 'id'>),
+        }));
+        linkedDone = true;
+        recompute();
+      },
+      (err) => {
+        linkedMerchants = [];
+        linkedDone = true;
+        recompute();
+        if (err.code !== 'permission-denied') {
+          handleFirestoreError(err, OperationType.LIST, 'merchants');
+        }
+      }
+    );
+
+    return () => {
+      unsubLegacy();
+      unsubLinked();
+    };
   }, [firebaseUser]);
 
   // Real-Time Current User Delivery Courier & Partner HR Representative Listeners

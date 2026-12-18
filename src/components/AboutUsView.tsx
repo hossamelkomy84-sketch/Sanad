@@ -41,7 +41,7 @@ export function AboutUsView({
             <span>العودة للمتجر</span>
           </button>
           <span className="px-3 py-1 rounded-lg bg-[#C86D24]/25 border border-[#C86D24]/40 text-[#FCD34D] text-xs font-bold">
-            تأسست عام 2022
+            تأسست عام 2026
           </span>
         </div>
 
@@ -70,7 +70,7 @@ export function AboutUsView({
         <div className="space-y-3 text-sm text-slate-600 leading-relaxed">
           <p>
             تأسست <strong className="text-[#13202C]">شركة سند للتوريدات والتجارة الإلكترونية</strong>{' '}
-            عام 2022 لتقديم تجربة تسوق متكاملة وموثوقة لموظفي الشركات والهيئات عبر منصة{' '}
+            عام 2026 لتقديم تجربة تسوق متكاملة وموثوقة لموظفي الشركات والهيئات عبر منصة{' '}
             <strong className="text-[#13202C]">سند</strong>.
           </p>
           <p>
@@ -88,7 +88,7 @@ export function AboutUsView({
               <CheckCircle2 className="w-4 h-4" />
               <span>سنة التأسيس</span>
             </div>
-            <div className="font-mono-nums text-lg font-extrabold text-[#13202C]">2022</div>
+            <div className="font-mono-nums text-lg font-extrabold text-[#13202C]">2026</div>
             <p className="text-[11px] text-slate-500">خبرة مستمرة في توريدات الشركات والموظفين</p>
           </div>
 

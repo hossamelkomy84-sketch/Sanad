@@ -118,6 +118,7 @@ interface StoreHeaderProps {
   canAccessCustomerService?: boolean;
   isApprovedMerchant: boolean;
   isCourier?: boolean;
+  isWaterTankerDriver?: boolean;
   isHrRep?: boolean;
   unreadMerchantOrdersCount?: number;
   unreadCourierOrdersCount?: number;
@@ -167,6 +168,7 @@ export function StoreHeader({
   canAccessCustomerService = false,
   isApprovedMerchant,
   isCourier = false,
+  isWaterTankerDriver = false,
   isHrRep = false,
   unreadMerchantOrdersCount = 0,
   unreadCourierOrdersCount = 0,
@@ -180,6 +182,7 @@ export function StoreHeader({
   pendingHomeCareCount = 0,
   pendingCleaningCount = 0,
   pendingLaundryCount = 0,
+  onOpenWaterDriverPortal,
   darkMode,
   onToggleDarkMode,
   onSignOut,
@@ -220,6 +223,7 @@ export function StoreHeader({
     icon: typeof User;
     badge: number;
     tone: RoleActionTone;
+    onCustomClick?: () => void;
   } = (() => {
     if (isSiteOwner) {
       return {
@@ -309,6 +313,17 @@ export function StoreHeader({
         icon: Bike,
         badge: unreadCourierOrdersCount,
         tone: 'sky',
+      };
+    }
+    if (isWaterTankerDriver) {
+      return {
+        page: 'sanad_water',
+        mobileLabel: isEn ? 'Water Tanker' : 'عربية المياه',
+        desktopLabel: isEn ? 'Water Tanker Portal' : 'صفحة عربية المياه',
+        icon: Droplets,
+        badge: 0,
+        tone: 'sky',
+        onCustomClick: onOpenWaterDriverPortal,
       };
     }
     return {
@@ -1092,7 +1107,13 @@ export function StoreHeader({
               whileTap={{ scale: 0.96 }}
               onClick={() => {
                 triggerHaptic('light');
-                navigateFromHeader(primaryRoleAction.page);
+                if (primaryRoleAction.onCustomClick) {
+                  setMobileToolsOpen(false);
+                  setServicesOpen(false);
+                  primaryRoleAction.onCustomClick();
+                } else {
+                  navigateFromHeader(primaryRoleAction.page);
+                }
               }}
               aria-label={primaryRoleAction.desktopLabel}
               title={primaryRoleAction.desktopLabel}
@@ -1377,7 +1398,13 @@ export function StoreHeader({
                 whileTap={{ scale: 0.94 }}
                 onClick={() => {
                   triggerHaptic('light');
-                  navigateFromHeader(primaryRoleAction.page);
+                  if (primaryRoleAction.onCustomClick) {
+                    setMobileToolsOpen(false);
+                    setServicesOpen(false);
+                    primaryRoleAction.onCustomClick();
+                  } else {
+                    navigateFromHeader(primaryRoleAction.page);
+                  }
                 }}
                 aria-label={primaryRoleAction.desktopLabel}
                 title={primaryRoleAction.desktopLabel}

@@ -76,11 +76,13 @@ function scrollWindowInstant(top: number): void {
   }
 }
 
-function loadSessionScrollMap(): Map<string, number> {
+function loadPersistedScrollMap(): Map<string, number> {
   const map = new Map<string, number>();
   if (typeof window === 'undefined') return map;
   try {
-    const raw = window.sessionStorage.getItem(ROUTE_SCROLL_STORAGE_KEY);
+    const raw =
+      window.localStorage.getItem(ROUTE_SCROLL_STORAGE_KEY) ||
+      window.sessionStorage.getItem(ROUTE_SCROLL_STORAGE_KEY);
     if (!raw) return map;
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object') return map;
@@ -95,7 +97,7 @@ function loadSessionScrollMap(): Map<string, number> {
   return map;
 }
 
-function persistSessionScrollMap(map: Map<string, number>): void {
+function persistScrollMap(map: Map<string, number>): void {
   if (typeof window === 'undefined') return;
   try {
     const entries = Array.from(map.entries()).slice(-MAX_STORED_SCROLL_ROUTES);
@@ -103,7 +105,9 @@ function persistSessionScrollMap(map: Map<string, number>): void {
     for (const [k, v] of entries) {
       obj[k] = v;
     }
-    window.sessionStorage.setItem(ROUTE_SCROLL_STORAGE_KEY, JSON.stringify(obj));
+    const serialized = JSON.stringify(obj);
+    window.localStorage.setItem(ROUTE_SCROLL_STORAGE_KEY, serialized);
+    window.sessionStorage.setItem(ROUTE_SCROLL_STORAGE_KEY, serialized);
   } catch {
     // Ignore quota or privacy mode errors
   }
@@ -128,6 +132,8 @@ interface UseAppHashRoutingParams {
   selectedMerchantId: string | 'all';
   onlyOffers: boolean;
   initialGroupCode: string | null;
+  openWaterDriverPortal?: boolean;
+  isContentReady?: boolean;
   lang: string;
   isEn: boolean;
   isApprovedMerchant: boolean;
@@ -157,6 +163,8 @@ export function useAppHashRouting({
   selectedMerchantId,
   onlyOffers,
   initialGroupCode,
+  openWaterDriverPortal = false,
+  isContentReady = true,
   lang,
   isEn,
   isApprovedMerchant,
@@ -177,15 +185,32 @@ export function useAppHashRouting({
 
   // Per-history-entry and per-route scroll caches
   const entryScrollMapRef = useRef<Map<string, number>>(new Map());
-  const routeScrollMapRef = useRef<Map<string, number>>(loadSessionScrollMap());
+  const routeScrollMapRef = useRef<Map<string, number>>(loadPersistedScrollMap());
   const navStackRef = useRef<NavStackEntry[]>([]);
 
   // Coordination flags between popstate/hashchange, in-app back, and layout effect
   const isPopNavigationRef = useRef(false);
   const pendingRestoreScrollYRef = useRef<number | null>(null);
+  const pendingInitialScrollRestoreRef = useRef<number | null>(null);
   const restoreRouteScrollOnNextNavRef = useRef(false);
   const isRestoringScrollRef = useRef(false);
   const cancelRestoreCleanupRef = useRef<(() => void) | null>(null);
+  const latestRouteRef = useRef({
+    page: activePage,
+    category: selectedCategory,
+    merchantId: selectedMerchantId,
+    onlyOffers,
+    groupCode: initialGroupCode || undefined,
+    openWaterDriverPortal,
+  });
+  latestRouteRef.current = {
+    page: activePage,
+    category: selectedCategory,
+    merchantId: selectedMerchantId,
+    onlyOffers,
+    groupCode: initialGroupCode || undefined,
+    openWaterDriverPortal,
+  };
 
   // Web/PWA double-back-to-exit guard state (sitting on __sanadHomeGuard while armed)
   const webExitArmedRef = useRef(false);
@@ -215,7 +240,7 @@ export function useAppHashRouting({
     }
     const normRoute = normalizeRouteKey(routeKey);
     routeScrollMapRef.current.set(normRoute, safeY);
-    persistSessionScrollMap(routeScrollMapRef.current);
+    persistScrollMap(routeScrollMapRef.current);
   }, []);
 
   const rearmWebHomeGuard = useCallback(() => {
@@ -411,13 +436,40 @@ export function useAppHashRouting({
       }
       window.clearTimeout(persistTimer);
       persistTimer = window.setTimeout(() => {
-        persistSessionScrollMap(routeScrollMapRef.current);
+        persistScrollMap(routeScrollMapRef.current);
       }, 180);
     };
 
+    const flushCurrentPositionToStorage = () => {
+      if (!isRestoringScrollRef.current && pendingInitialScrollRestoreRef.current === null) {
+        const y = getCurrentWindowScrollY();
+        liveScrollYRef.current = y;
+        if (activeEntryKeyRef.current) {
+          entryScrollMapRef.current.set(activeEntryKeyRef.current, y);
+        }
+        if (activeRouteKeyRef.current) {
+          routeScrollMapRef.current.set(activeRouteKeyRef.current, y);
+        }
+        persistScrollMap(routeScrollMapRef.current);
+      }
+      saveLastRoute(latestRouteRef.current);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushCurrentPositionToStorage();
+      }
+    };
+
     window.addEventListener('scroll', onScroll, { passive: true });
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', flushCurrentPositionToStorage);
+    window.addEventListener('beforeunload', flushCurrentPositionToStorage);
     return () => {
       window.removeEventListener('scroll', onScroll);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', flushCurrentPositionToStorage);
+      window.removeEventListener('beforeunload', flushCurrentPositionToStorage);
       window.clearTimeout(persistTimer);
       window.clearTimeout(webExitTimerRef.current);
       cancelActiveScrollRestore();
@@ -668,15 +720,21 @@ export function useAppHashRouting({
       routeMountedRef.current = true;
       const existingState = readHistoryState();
       const initEntryKey = existingState.__sanadEntryKey || createEntryKey();
+      const cachedRouteScrollY = routeScrollMapRef.current.get(targetRouteKey) ?? 0;
       const initScrollY =
-        typeof existingState.__sanadScrollY === 'number'
+        typeof existingState.__sanadScrollY === 'number' && existingState.__sanadScrollY > 0
           ? Math.max(0, Math.round(existingState.__sanadScrollY))
-          : getCurrentWindowScrollY();
+          : cachedRouteScrollY > 0
+            ? cachedRouteScrollY
+            : getCurrentWindowScrollY();
 
       activeEntryKeyRef.current = initEntryKey;
       activeRouteKeyRef.current = targetRouteKey;
       liveScrollYRef.current = initScrollY;
       navStackRef.current = [{ entryKey: initEntryKey, routeKey: targetRouteKey }];
+      if (initScrollY > 0) {
+        pendingInitialScrollRestoreRef.current = initScrollY;
+      }
 
       try {
         if (!isNativePlatform() && !existingState.__sanadEntryKey) {
@@ -808,6 +866,9 @@ export function useAppHashRouting({
       page: activePage,
       category: selectedCategory,
       merchantId: selectedMerchantId,
+      onlyOffers,
+      groupCode: initialGroupCode || undefined,
+      openWaterDriverPortal,
     });
 
     document.title = title;
@@ -834,6 +895,7 @@ export function useAppHashRouting({
     selectedMerchantId,
     onlyOffers,
     initialGroupCode,
+    openWaterDriverPortal,
     lang,
     isEn,
     isApprovedMerchant,
@@ -842,6 +904,17 @@ export function useAppHashRouting({
     restoreScrollPosition,
     saveScrollForRoute,
   ]);
+
+  // Restore saved scroll position once main page content finishes mounting after splash/auth restore
+  useEffect(() => {
+    if (!isContentReady) return;
+    if (pendingInitialScrollRestoreRef.current === null) return;
+    const savedY = pendingInitialScrollRestoreRef.current;
+    pendingInitialScrollRestoreRef.current = null;
+    if (savedY > 0) {
+      restoreScrollPosition(savedY);
+    }
+  }, [isContentReady, restoreScrollPosition]);
 
   const goBackOrNavigate = useCallback(
     (targetHash: string | null, fallbackNavigate: () => void) => {

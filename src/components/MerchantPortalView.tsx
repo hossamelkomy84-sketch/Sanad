@@ -90,6 +90,7 @@ const MERCHANT_TYPE_LABELS: Record<MerchantType, string> = {
   shop: 'تاجر / محل تجاري',
   restaurant: 'مطعم',
   cafe: 'كافيه',
+  pharmacy: 'صيدلية',
 };
 
 interface MerchantPortalViewProps {
@@ -2622,6 +2623,7 @@ export function MerchantPortalView({
           merchantPhone={myMerchant.phone}
           merchantOrders={merchantOrders}
           mode={merchantTab}
+          operatorUid={userUid}
         />
       </div>
     );

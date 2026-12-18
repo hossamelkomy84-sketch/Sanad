@@ -354,7 +354,7 @@ export function BarcodeScannerModal({
               ) : (
                 <div className="space-y-2">
                   {matchedProducts.map((product) => {
-                    const price = calculateFinalUnitPrice(product.basePrice, paymentMethod);
+                    const price = calculateFinalUnitPrice(product.basePrice, paymentMethod, product.category);
                     const isAdded = justAddedId === product.id;
                     return (
                       <div

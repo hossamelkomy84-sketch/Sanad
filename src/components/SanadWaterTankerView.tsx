@@ -41,6 +41,8 @@ import {
   getNotificationPermissionState,
   requestMobileNotificationPermission,
 } from '../utils/mobileNotifications';
+import { ServiceProgressMapStepper } from './ServiceProgressMapStepper';
+import { resolveWaterTankerJourney } from '../utils/serviceProgressMap';
 import { useLanguage } from '../i18n/LanguageContext';
 import {
   DEFAULT_WATER_TANKER_PROXIMITY_METERS,
@@ -84,9 +86,19 @@ import { LiveVehicleTrackerMap, type LiveVehicleEta } from './LiveVehicleTracker
 
 function getTsMillis(ts: unknown): number {
   if (!ts) return 0;
-  if (typeof ts === 'object' && ts !== null && 'toMillis' in ts) {
-    const fn = (ts as { toMillis?: () => number }).toMillis;
-    if (typeof fn === 'function') return fn();
+  if (typeof ts === 'number' && Number.isFinite(ts)) return ts;
+  if (typeof ts === 'object' && ts !== null) {
+    const obj = ts as { toMillis?: () => number; seconds?: number };
+    if (typeof obj.toMillis === 'function') {
+      try {
+        return obj.toMillis();
+      } catch {
+        // Fallback to seconds below
+      }
+    }
+    if (typeof obj.seconds === 'number' && Number.isFinite(obj.seconds)) {
+      return obj.seconds * 1000;
+    }
   }
   return 0;
 }
@@ -109,14 +121,19 @@ const SLOT_OPTIONS: OccasionDeliverySlot[] = ['morning', 'afternoon', 'evening',
 
 function toMs(ts: unknown): number {
   if (!ts) return 0;
-  if (typeof ts === 'number') return ts;
-  if (typeof ts === 'object' && ts !== null && 'toMillis' in ts) {
-    const fn = (ts as { toMillis?: () => number }).toMillis;
-    if (typeof fn === 'function') return fn();
-  }
-  if (typeof ts === 'object' && ts !== null && 'seconds' in ts) {
-    const sec = (ts as { seconds?: number }).seconds;
-    if (typeof sec === 'number') return sec * 1000;
+  if (typeof ts === 'number' && Number.isFinite(ts)) return ts;
+  if (typeof ts === 'object' && ts !== null) {
+    const obj = ts as { toMillis?: () => number; seconds?: number };
+    if (typeof obj.toMillis === 'function') {
+      try {
+        return obj.toMillis();
+      } catch {
+        // Fallback to seconds below
+      }
+    }
+    if (typeof obj.seconds === 'number' && Number.isFinite(obj.seconds)) {
+      return obj.seconds * 1000;
+    }
   }
   return 0;
 }
@@ -765,37 +782,15 @@ export function SanadWaterTankerView({
     }
   };
 
-  const renderProgressSteps = (status: WaterTankerRequestStatus) => {
-    if (status === 'cancelled') return null;
-    const steps: Array<{ key: WaterTankerRequestStatus; label: string }> = [
-      { key: 'pending_supervisor', label: 'المشرف' },
-      { key: 'dispatched_to_drivers', label: 'بحث عربية' },
-      { key: 'driver_accepted', label: 'جاهزة' },
-      { key: 'on_the_way', label: 'في الطريق' },
-      { key: 'completed', label: 'تم التوصيل' },
-    ];
-    const currentIdx = steps.findIndex((s) => s.key === status);
+  const renderProgressSteps = (req: WaterTankerRequest) => {
+    if (req.status === 'cancelled') return null;
     return (
-      <div className="grid grid-cols-5 gap-1.5 pt-2">
-        {steps.map((st, idx) => {
-          const active = idx <= currentIdx;
-          return (
-            <div key={st.key} className="space-y-1">
-              <div
-                className={`h-1.5 rounded-full transition-colors ${
-                  active ? 'bg-[#0369A1]' : 'bg-slate-200'
-                }`}
-              />
-              <div
-                className={`text-[10px] sm:text-[11px] text-center truncate ${
-                  active ? 'font-extrabold text-[#0369A1]' : 'text-slate-400'
-                }`}
-              >
-                {st.label}
-              </div>
-            </div>
-          );
-        })}
+      <div className="pt-2">
+        <ServiceProgressMapStepper
+          journey={resolveWaterTankerJourney(req)}
+          variant="card"
+          showStageBanner
+        />
       </div>
     );
   };
@@ -1541,11 +1536,14 @@ export function SanadWaterTankerView({
                     customerAddress={`${req.areaName} - ${req.address}`}
                   />
 
-                  {renderProgressSteps(req.status)}
+                  {renderProgressSteps(req)}
 
-                  {/* Instant Customer Alert Box + Live Map Tracking once Driver Accepts */}
+                  {/* Instant Customer Alert Box + Live Map Tracking ONLY after filling water at الغراب (on_the_way) */}
                   {isReadyOrMoving && (() => {
+                    const isFillingAtStation = req.status === 'driver_accepted';
+                    const isDepartedToCustomer = req.status === 'on_the_way';
                     const hasDriverCoords =
+                      isDepartedToCustomer &&
                       typeof req.driverLat === 'number' &&
                       typeof req.driverLng === 'number' &&
                       (Math.abs(req.driverLat) > 0.001 || Math.abs(req.driverLng) > 0.001);
@@ -1554,9 +1552,8 @@ export function SanadWaterTankerView({
                       typeof req.locationLng === 'number' &&
                       (Math.abs(req.locationLat) > 0.001 || Math.abs(req.locationLng) > 0.001);
                     const mapOpen =
-                      toggledTrackMaps[req.id] !== undefined
-                        ? toggledTrackMaps[req.id]
-                        : req.status === 'on_the_way' || hasDriverCoords;
+                      isDepartedToCustomer &&
+                      (toggledTrackMaps[req.id] !== undefined ? toggledTrackMaps[req.id] : true);
                     const reqEta = liveEtasByReqId[req.id];
                     const activeThresholdMeters =
                       typeof req.proximityAlertMeters === 'number'
@@ -1579,11 +1576,17 @@ export function SanadWaterTankerView({
                           : reqEta
                             ? Math.round(reqEta.distanceKm * 1000)
                             : null;
+                    const fallbackEtaMinutes =
+                      reqEta?.durationMin ??
+                      (straightDistMeters !== null
+                        ? Math.max(2, Math.round((straightDistMeters / 1000 / 35) * 60))
+                        : null);
                     const isWithinProximity =
-                      Boolean(req.proximityAlertTriggeredAt) ||
-                      (activeThresholdMeters > 0 &&
-                        straightDistMeters !== null &&
-                        straightDistMeters <= activeThresholdMeters);
+                      isDepartedToCustomer &&
+                      (Boolean(req.proximityAlertTriggeredAt) ||
+                        (activeThresholdMeters > 0 &&
+                          straightDistMeters !== null &&
+                          straightDistMeters <= activeThresholdMeters));
 
                     return (
                       <div className="space-y-3">
@@ -1606,8 +1609,8 @@ export function SanadWaterTankerView({
                                   {measuredDistMeters !== null
                                     ? `المسافة الحالية ~${formatProximityDistanceAr(measuredDistMeters)}`
                                     : 'العربية على وشك الوصول إلى موقعك'}
-                                  {reqEta?.durationMin
-                                    ? ` · الوصول خلال ~${reqEta.durationMin} دقيقة`
+                                  {fallbackEtaMinutes
+                                    ? ` · فاضل ~${fallbackEtaMinutes} دقيقة للوصول`
                                     : ''}
                                   {' — يرجى الاستعداد للاستقبال وتجهيز الخزان.'}
                                 </p>
@@ -1625,54 +1628,37 @@ export function SanadWaterTankerView({
                           </div>
                         )}
 
-                        <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                          <div className="space-y-1">
-                            <div className="text-sm font-extrabold text-emerald-900 flex flex-wrap items-center gap-2">
-                              <span>
-                                {req.status === 'on_the_way'
-                                  ? 'عربية المياه في الطريق إلى موقعك الآن!'
-                                  : 'عربية المياه جاهزة للوصول إليك!'}
-                              </span>
-                              {reqEta && (
-                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-[#0369A1] text-white text-xs font-mono-nums">
-                                  <Clock className="w-3.5 h-3.5" />
-                                  <span>
-                                    الوصول المتوقع ~{reqEta.durationMin} دقيقة ({reqEta.distanceKm.toFixed(1)} كم)
-                                  </span>
+                        {isFillingAtStation ? (
+                          <div className="rounded-xl bg-indigo-50 border border-indigo-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="space-y-1">
+                              <div className="text-sm font-extrabold text-indigo-950 flex flex-wrap items-center gap-2">
+                                <Droplets className="w-4 h-4 text-[#0369A1] shrink-0" />
+                                <span>وافق السائق على طلبك — جاري ملء المياه من الغراب الآن</span>
+                              </div>
+                              <p className="text-xs text-indigo-900 leading-relaxed">
+                                سيظهر موقع العربية المباشر على الخريطة و«فاضل قد إيه للوصول إليك» فور
+                                انتهاء السائق من ملء المياه وتحركه من الغراب إليك.
+                              </p>
+                              <div className="text-xs text-indigo-800 flex flex-wrap items-center gap-2 pt-0.5">
+                                <span>السائق: {req.assignedDriverName}</span>
+                                {req.assignedTruckPlate && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-mono-nums">{req.assignedTruckPlate}</span>
+                                  </>
+                                )}
+                                <span aria-hidden="true">·</span>
+                                <span className="font-mono-nums font-bold">
+                                  التكلفة النهائية: {req.finalPriceEgp.toLocaleString('ar-EG')} ج.م
                                 </span>
-                              )}
+                              </div>
                             </div>
-                            <div className="text-xs text-emerald-800 flex flex-wrap items-center gap-2">
-                              <span>السائق: {req.assignedDriverName}</span>
-                              {req.assignedTruckPlate && (
-                                <>
-                                  <span aria-hidden="true">·</span>
-                                  <span className="font-mono-nums">{req.assignedTruckPlate}</span>
-                                </>
-                              )}
-                              <span aria-hidden="true">·</span>
-                              <span className="font-mono-nums font-bold">
-                                التكلفة النهائية: {req.finalPriceEgp.toLocaleString('ar-EG')} ج.م
-                              </span>
-                            </div>
-                          </div>
 
-                          <div className="flex flex-wrap items-center gap-2 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setToggledTrackMaps((prev) => ({ ...prev, [req.id]: !mapOpen }))
-                              }
-                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0369A1] hover:bg-[#075985] text-white text-xs font-extrabold cursor-pointer transition-colors whitespace-nowrap"
-                            >
-                              <Radio className="w-3.5 h-3.5 animate-pulse" />
-                              <span>{mapOpen ? 'إخفاء الخريطة' : 'تتبع العربية وموعد الوصول'}</span>
-                            </button>
                             {req.assignedDriverPhone && (
-                              <>
+                              <div className="flex flex-wrap items-center gap-2 shrink-0">
                                 <a
                                   href={`tel:${req.assignedDriverPhone}`}
-                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 text-white text-xs font-extrabold hover:bg-emerald-800 whitespace-nowrap"
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0369A1] text-white text-xs font-extrabold hover:bg-[#075985] whitespace-nowrap"
                                 >
                                   <Phone className="w-3.5 h-3.5" />
                                   <span>اتصال بالسائق</span>
@@ -1681,107 +1667,174 @@ export function SanadWaterTankerView({
                                   href={`https://wa.me/${normalizeWhatsAppPhone(req.assignedDriverPhone)}`}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-emerald-300 text-emerald-900 text-xs font-extrabold hover:bg-emerald-100 whitespace-nowrap"
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-indigo-300 text-indigo-900 text-xs font-extrabold hover:bg-indigo-100 whitespace-nowrap"
                                 >
                                   <MessageCircle className="w-3.5 h-3.5" />
                                   <span>واتساب</span>
                                 </a>
-                              </>
+                              </div>
                             )}
                           </div>
-                        </div>
+                        ) : (
+                          <>
+                            <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                              <div className="space-y-1">
+                                <div className="text-sm font-extrabold text-emerald-900 flex flex-wrap items-center gap-2">
+                                  <span>تم ملء المياه من الغراب — العربية في الطريق إليك الآن!</span>
+                                  {fallbackEtaMinutes !== null && (
+                                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-[#0369A1] text-white text-xs font-mono-nums">
+                                      <Clock className="w-3.5 h-3.5" />
+                                      <span>
+                                        فاضل ~{fallbackEtaMinutes} دقيقة للوصول
+                                        {reqEta
+                                          ? ` (${reqEta.distanceKm.toFixed(1)} كم)`
+                                          : measuredDistMeters !== null
+                                            ? ` (${formatProximityDistanceAr(measuredDistMeters)})`
+                                            : ''}
+                                      </span>
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-xs text-emerald-800 flex flex-wrap items-center gap-2">
+                                  <span>السائق: {req.assignedDriverName}</span>
+                                  {req.assignedTruckPlate && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="font-mono-nums">{req.assignedTruckPlate}</span>
+                                    </>
+                                  )}
+                                  <span aria-hidden="true">·</span>
+                                  <span className="font-mono-nums font-bold">
+                                    التكلفة النهائية: {req.finalPriceEgp.toLocaleString('ar-EG')} ج.م
+                                  </span>
+                                </div>
+                              </div>
 
-                        {/* Live Adjustable Proximity Alert Control Strip */}
-                        <div className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                          <div className="flex items-center gap-2 text-xs text-[#13202C] min-w-0">
-                            <BellRing className="w-4 h-4 text-[#0369A1] shrink-0" />
-                            <span className="font-bold">
-                              مسافة التنبيه اللحظي بالاقتراب:
-                            </span>
-                            <span className="text-slate-600 font-mono-nums">
-                              {activeThresholdMeters > 0
-                                ? formatProximityDistanceAr(activeThresholdMeters)
-                                : 'متوقف'}
-                            </span>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {WATER_TANKER_PROXIMITY_OPTIONS.map((dist) => {
-                              const active = activeThresholdMeters === dist;
-                              return (
+                              <div className="flex flex-wrap items-center gap-2 shrink-0">
                                 <button
-                                  key={dist}
+                                  type="button"
+                                  onClick={() =>
+                                    setToggledTrackMaps((prev) => ({ ...prev, [req.id]: !mapOpen }))
+                                  }
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0369A1] hover:bg-[#075985] text-white text-xs font-extrabold cursor-pointer transition-colors whitespace-nowrap"
+                                >
+                                  <Radio className="w-3.5 h-3.5 animate-pulse" />
+                                  <span>{mapOpen ? 'إخفاء الخريطة' : 'تتبع العربية وموعد الوصول'}</span>
+                                </button>
+                                {req.assignedDriverPhone && (
+                                  <>
+                                    <a
+                                      href={`tel:${req.assignedDriverPhone}`}
+                                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 text-white text-xs font-extrabold hover:bg-emerald-800 whitespace-nowrap"
+                                    >
+                                      <Phone className="w-3.5 h-3.5" />
+                                      <span>اتصال بالسائق</span>
+                                    </a>
+                                    <a
+                                      href={`https://wa.me/${normalizeWhatsAppPhone(req.assignedDriverPhone)}`}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-emerald-300 text-emerald-900 text-xs font-extrabold hover:bg-emerald-100 whitespace-nowrap"
+                                    >
+                                      <MessageCircle className="w-3.5 h-3.5" />
+                                      <span>واتساب</span>
+                                    </a>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Live Adjustable Proximity Alert Control Strip */}
+                            <div className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                              <div className="flex items-center gap-2 text-xs text-[#13202C] min-w-0">
+                                <BellRing className="w-4 h-4 text-[#0369A1] shrink-0" />
+                                <span className="font-bold">
+                                  مسافة التنبيه اللحظي بالاقتراب:
+                                </span>
+                                <span className="text-slate-600 font-mono-nums">
+                                  {activeThresholdMeters > 0
+                                    ? formatProximityDistanceAr(activeThresholdMeters)
+                                    : 'متوقف'}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {WATER_TANKER_PROXIMITY_OPTIONS.map((dist) => {
+                                  const active = activeThresholdMeters === dist;
+                                  return (
+                                    <button
+                                      key={dist}
+                                      type="button"
+                                      disabled={savingProximityId === req.id}
+                                      onClick={() => handleUpdateProximityAlertMeters(req, dist)}
+                                      className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-extrabold font-mono-nums transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                                        active
+                                          ? 'bg-[#0369A1] text-white border-[#0369A1]'
+                                          : 'bg-white text-slate-700 border-slate-200 hover:border-[#0369A1]'
+                                      }`}
+                                    >
+                                      {formatProximityDistanceAr(dist)}
+                                    </button>
+                                  );
+                                })}
+                                <button
                                   type="button"
                                   disabled={savingProximityId === req.id}
-                                  onClick={() => handleUpdateProximityAlertMeters(req, dist)}
-                                  className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-extrabold font-mono-nums transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
-                                    active
-                                      ? 'bg-[#0369A1] text-white border-[#0369A1]'
-                                      : 'bg-white text-slate-700 border-slate-200 hover:border-[#0369A1]'
+                                  onClick={() => handleUpdateProximityAlertMeters(req, 0)}
+                                  className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                                    activeThresholdMeters === 0
+                                      ? 'bg-slate-800 text-white border-slate-800'
+                                      : 'bg-white text-slate-600 border-slate-200 hover:border-slate-400'
                                   }`}
                                 >
-                                  {formatProximityDistanceAr(dist)}
+                                  إيقاف
                                 </button>
-                              );
-                            })}
-                            <button
-                              type="button"
-                              disabled={savingProximityId === req.id}
-                              onClick={() => handleUpdateProximityAlertMeters(req, 0)}
-                              className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
-                                activeThresholdMeters === 0
-                                  ? 'bg-slate-800 text-white border-slate-800'
-                                  : 'bg-white text-slate-600 border-slate-200 hover:border-slate-400'
-                              }`}
-                            >
-                              إيقاف
-                            </button>
-                            {notifPermState === 'default' && (
-                              <button
-                                type="button"
-                                onClick={handleEnableDeviceNotifications}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 text-[11px] font-extrabold cursor-pointer whitespace-nowrap"
-                              >
-                                <Bell className="w-3 h-3" />
-                                <span>تفعيل إشعارات الجهاز</span>
-                              </button>
-                            )}
-                          </div>
-                        </div>
+                                {notifPermState === 'default' && (
+                                  <button
+                                    type="button"
+                                    onClick={handleEnableDeviceNotifications}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 text-[11px] font-extrabold cursor-pointer whitespace-nowrap"
+                                  >
+                                    <Bell className="w-3 h-3" />
+                                    <span>تفعيل إشعارات الجهاز</span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
 
-                        {mapOpen && (
-                          <LiveVehicleTrackerMap
-                            variant="water_tanker"
-                            driverLocation={
-                              hasDriverCoords
-                                ? { lat: req.driverLat!, lng: req.driverLng! }
-                                : null
-                            }
-                            destinationLocation={
-                              hasCustomerCoords
-                                ? { lat: req.locationLat, lng: req.locationLng }
-                                : null
-                            }
-                            destinationLabel="موقعك للتوصيل"
-                            driverName={req.assignedDriverName || 'سائق عربية المياه'}
-                            vehicleLabel={
-                              req.assignedTruckPlate
-                                ? `عربية ${req.capacityTons} طن · ${req.assignedTruckPlate}`
-                                : `عربية ${req.capacityTons} طن`
-                            }
-                            statusLabel={
-                              isWithinProximity
-                                ? 'عربية المياه قريبة من موقعك الآن'
-                                : req.status === 'on_the_way'
-                                  ? 'عربية المياه في الطريق إليك الآن'
-                                  : 'العربية جاهزة للتحرك إليك'
-                            }
-                            updatedAtMs={getTsMillis(req.driverLastLocationAt ?? req.updatedAt)}
-                            heightClassName="h-[290px] sm:h-[340px]"
-                            proximityAlertMeters={activeThresholdMeters}
-                            onEtaComputed={(etaRes) =>
-                              setLiveEtasByReqId((prev) => ({ ...prev, [req.id]: etaRes }))
-                            }
-                          />
+                            {mapOpen && (
+                              <LiveVehicleTrackerMap
+                                variant="water_tanker"
+                                driverLocation={
+                                  hasDriverCoords
+                                    ? { lat: req.driverLat!, lng: req.driverLng! }
+                                    : null
+                                }
+                                destinationLocation={
+                                  hasCustomerCoords
+                                    ? { lat: req.locationLat, lng: req.locationLng }
+                                    : null
+                                }
+                                destinationLabel="موقعك للتوصيل"
+                                driverName={req.assignedDriverName || 'سائق عربية المياه'}
+                                vehicleLabel={
+                                  req.assignedTruckPlate
+                                    ? `عربية ${req.capacityTons} طن · ${req.assignedTruckPlate}`
+                                    : `عربية ${req.capacityTons} طن`
+                                }
+                                statusLabel={
+                                  isWithinProximity
+                                    ? 'عربية المياه قريبة من موقعك الآن'
+                                    : 'تم ملء المياه من الغراب · العربية في الطريق إليك الآن'
+                                }
+                                updatedAtMs={getTsMillis(req.driverLastLocationAt ?? req.updatedAt)}
+                                heightClassName="h-[290px] sm:h-[340px]"
+                                proximityAlertMeters={activeThresholdMeters}
+                                onEtaComputed={(etaRes) =>
+                                  setLiveEtasByReqId((prev) => ({ ...prev, [req.id]: etaRes }))
+                                }
+                              />
+                            )}
+                          </>
                         )}
                       </div>
                     );

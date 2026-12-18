@@ -24,6 +24,7 @@ import {
   ShoppingBag,
   Smartphone,
   Sparkles,
+  Gift,
   Tag,
   Trash2,
   Truck,
@@ -90,6 +91,14 @@ import {
   PaymobStatusResponse,
 } from '../utils/paymob';
 import { compressImageFileToDataUrl } from '../utils/imageUpload';
+import {
+  CHRISTMAS_PROMO_CODES,
+  christmasPrizeToPromoCode,
+  getChristmasPrizeById,
+  markChristmasSpinRedeemed,
+  useChristmasCampaign,
+  useChristmasUserSpin,
+} from '../utils/christmasCampaign';
 
 interface CartCheckoutDrawerProps {
   open: boolean;
@@ -341,6 +350,15 @@ export function CartCheckoutDrawer({
   }, [open, hasCompanyAffiliation, paymentMethod, onChangePaymentMethod]);
 
   const storeShipping = useStoreShippingSettings();
+  const christmasCampaign = useChristmasCampaign();
+  const { spinRecord: christmasSpin } = useChristmasUserSpin(userUid);
+  const activeChristmasPrize =
+    christmasSpin && !christmasSpin.redeemed && christmasSpin.nextSpinAtMs > Date.now()
+      ? getChristmasPrizeById(christmasSpin.prizeId, christmasSpin.promoCode || christmasCampaign.theme)
+      : null;
+  const usableChristmasPrize =
+    activeChristmasPrize && activeChristmasPrize.isWin ? activeChristmasPrize : null;
+  const isRamadanGift = Boolean(usableChristmasPrize?.promoCode.startsWith('RAMADAN'));
 
   if (!open) return null;
 
@@ -380,6 +398,11 @@ export function CartCheckoutDrawer({
     resolvedLimit.totalLimit,
     customerQrPayments
   );
+  const creditBlockedNoOwnerLimit =
+    isCreditPayment &&
+    !creditBlockedNoCompany &&
+    !creditBlockedUnverified &&
+    resolvedLimit.totalLimit <= 0;
   const accountStatus = userProfile?.accountStatus ?? 'active';
   const isAccountSuspended =
     accountStatus === 'suspended' || accountStatus === 'pending_owner_confirmation';
@@ -387,6 +410,7 @@ export function CartCheckoutDrawer({
     isCreditPayment &&
     hasCompanyAffiliation &&
     isVerifiedEmployee &&
+    resolvedLimit.totalLimit > 0 &&
     netFinalTotal > creditSummary.availableCredit;
   const projectedRemainingAfterOrder = Math.max(0, creditSummary.availableCredit - netFinalTotal);
 
@@ -404,17 +428,32 @@ export function CartCheckoutDrawer({
     setPromoFeedback(null);
 
     try {
-      const snap = await getDoc(doc(db, 'promoCodes', cleanCode));
       let resolved: PromoCode | null = null;
 
-      if (snap.exists()) {
-        resolved = { id: snap.id, ...(snap.data() as Omit<PromoCode, 'id'>) };
-      } else if (STARTER_FALLBACK_PROMOS[cleanCode]) {
-        resolved = {
-          id: cleanCode,
-          createdBy: 'system',
-          ...STARTER_FALLBACK_PROMOS[cleanCode],
-        };
+      if (CHRISTMAS_PROMO_CODES.has(cleanCode)) {
+        if (usableChristmasPrize && usableChristmasPrize.promoCode === cleanCode) {
+          resolved = christmasPrizeToPromoCode(usableChristmasPrize, storeShipping.shippingFeeEgp);
+        } else {
+          setAppliedPromo(null);
+          setPromoFeedback({
+            type: 'error',
+            text: cleanCode.startsWith('RAMADAN')
+              ? 'هذا الكود خاص بعجلة هدايا رمضان كريم — اربحه من العجلة أولاً أو قد تم استخدامه بالفعل.'
+              : 'هذا الكود خاص بعجلة هدايا الكريسماس — اربحه من العجلة أولاً أو قد تم استخدامه بالفعل.',
+          });
+          return;
+        }
+      } else {
+        const snap = await getDoc(doc(db, 'promoCodes', cleanCode));
+        if (snap.exists()) {
+          resolved = { id: snap.id, ...(snap.data() as Omit<PromoCode, 'id'>) };
+        } else if (STARTER_FALLBACK_PROMOS[cleanCode]) {
+          resolved = {
+            id: cleanCode,
+            createdBy: 'system',
+            ...STARTER_FALLBACK_PROMOS[cleanCode],
+          };
+        }
       }
 
       if (!resolved) {
@@ -478,6 +517,31 @@ export function CartCheckoutDrawer({
     setAppliedPromo(null);
     setPromoInput('');
     setPromoFeedback(null);
+  }
+
+  function handleApplyChristmasGift() {
+    if (!usableChristmasPrize) return;
+    const promo = christmasPrizeToPromoCode(usableChristmasPrize, storeShipping.shippingFeeEgp);
+    if (!promo) return;
+    if (promo.minOrderAmount > 0 && financials.itemsAfterRewards < promo.minOrderAmount) {
+      setPromoFeedback({
+        type: 'error',
+        text: `الحد الأدنى لتفعيل هدية «${usableChristmasPrize.titleAr}» هو ${formatEGP(promo.minOrderAmount)} مشتريات (سلتك الحالية ${formatEGP(financials.itemsAfterRewards)}).`,
+      });
+      setActiveHelperTool('promo');
+      return;
+    }
+    setAppliedPromo(promo);
+    setPromoInput(promo.code);
+    const saved = computePromoDiscount(financials.itemsAfterRewards, promo);
+    const giftLabel = isRamadanGift ? 'هدية رمضان كريم' : 'هدية الكريسماس';
+    setPromoFeedback({
+      type: 'success',
+      text:
+        usableChristmasPrize.discountType === 'free_delivery'
+          ? `تم تفعيل ${giftLabel} (توصيل مجاني — وفّرت ${formatEGP(saved)})!`
+          : `تم تفعيل ${giftLabel} (${usableChristmasPrize.titleAr}) — وفّرت ${formatEGP(saved)}!`,
+    });
   }
 
   function serializeCartForList(): RecurringShoppingListItem[] {
@@ -685,7 +749,7 @@ export function CartCheckoutDrawer({
       availableCount += 1;
       const weightBased = isWeightBasedProduct(liveProd);
       const w = weightBased ? item.weightKg ?? 1 : 1;
-      total += calculateWeightedUnitPrice(liveProd.basePrice, paymentMethod, w) * item.quantity;
+      total += calculateWeightedUnitPrice(liveProd.basePrice, paymentMethod, w, liveProd.category) * item.quantity;
     }
     return { total, availableCount };
   }
@@ -707,6 +771,12 @@ export function CartCheckoutDrawer({
     if (creditBlockedUnverified) {
       onClose();
       onGoToVerify();
+      return;
+    }
+    if (creditBlockedNoOwnerLimit) {
+      setErrorMsg(
+        'الحد الائتماني ملغي حالياً لجميع المشرفين والموظفين المعتمدين لحين منح وتحديد الحد الائتماني من قِبل مالك الموقع. يمكنك إتمام الطلب بـ «كاش عند الاستلام» أو «إنستا باي / المحافظ» أو «الفيزا».'
+      );
       return;
     }
     if (isAccountSuspended) {
@@ -815,6 +885,15 @@ export function CartCheckoutDrawer({
         return;
       }
 
+      if (validPromo && (validPromo.code === 'XMASSHIP' || validPromo.code === 'RAMADANSHIP')) {
+        const safeShip = Math.max(1, Math.round(liveShippingFee));
+        validPromo = {
+          ...validPromo,
+          discountValue: safeShip,
+          minOrderAmount: safeShip + 1,
+        };
+      }
+
       const livePromoDiscount = computePromoDiscount(submitFinancials.itemsAfterRewards, validPromo);
       const finalSubtotalAfterPromo = Math.max(1, submitFinancials.itemsAfterRewards - livePromoDiscount);
       const finalLoyaltyCap = calculateMaxRedeemableForOrder(
@@ -886,11 +965,19 @@ export function CartCheckoutDrawer({
       // (e.g. seeded directory restaurants) can never abort customer checkout.
       await setDoc(doc(db, 'orders', orderId), orderPayload);
 
+      if (validPromo && livePromoDiscount > 0 && CHRISTMAS_PROMO_CODES.has(validPromo.code)) {
+        void markChristmasSpinRedeemed(userUid);
+      }
+
+      const registeredMerchantIds = new Set(
+        publicPartners.map((p) => (p.merchantId || p.id || '').trim()).filter(Boolean)
+      );
       const merchantEntries = buildMerchantOrderEntries({
         orderId,
         orderNumber,
         customerId: userUid,
         orderItems: orderItemsSlice,
+        registeredMerchantIds,
       });
 
       if (merchantEntries.length > 0) {
@@ -1603,7 +1690,8 @@ export function CartCheckoutDrawer({
                     const extrasBase = computeMealExtrasBasePrice(selectedSize, selectedAddons);
                     const unitFinal = calculateFinalUnitPrice(
                       product.basePrice * activeWeight + extrasBase,
-                      paymentMethod
+                      paymentMethod,
+                      product.category
                     );
                     return (
                       <div
@@ -1907,7 +1995,7 @@ export function CartCheckoutDrawer({
                         <div className="bg-white border border-indigo-200/80 rounded-lg p-2.5 flex items-center justify-between gap-2">
                           <div className="min-w-0">
                             <div className="text-[10px] font-bold text-indigo-700">
-                              عنوان إنستا باي (InstaPay) — {storePaymentAccounts.instapayAccountName}
+                              رقم / عنوان إنستا باي (InstaPay) — {storePaymentAccounts.instapayAccountName}
                             </div>
                             <div
                               className="font-mono-nums text-xs font-extrabold text-[#13202C] truncate mt-0.5"
@@ -1946,7 +2034,7 @@ export function CartCheckoutDrawer({
                         <div className="bg-white border border-indigo-200/80 rounded-lg p-2.5 flex items-center justify-between gap-2">
                           <div className="min-w-0">
                             <div className="text-[10px] font-bold text-indigo-700">
-                              المحفظة الإلكترونية ({storePaymentAccounts.walletProviderLabel})
+                              فودافون كاش / المحفظة ({storePaymentAccounts.walletProviderLabel})
                             </div>
                             <div
                               className="font-mono-nums text-xs font-extrabold text-[#13202C] mt-0.5"
@@ -2260,7 +2348,30 @@ export function CartCheckoutDrawer({
                   </div>
                 )}
 
-                {isCreditPayment && hasCompanyAffiliation && isVerifiedEmployee && (
+                {creditBlockedNoOwnerLimit && (
+                  <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 space-y-2.5">
+                    <div className="flex items-start gap-2 leading-relaxed">
+                      <ShieldCheck className="w-4 h-4 text-[#C86D24] shrink-0 mt-0.5" />
+                      <span>
+                        <strong>لا يوجد حد ائتماني مفعّل لحسابك حالياً (0 ج.م):</strong> تم إلغاء
+                        الحد الائتماني التلقائي لأي مشرف أو موظف معتمد لحين منحه وتحديده مباشرة من
+                        قِبل مالك الموقع. يمكنك إتمام طلبك الآن كاش أو إنستا باي أو فيزا.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onChangePaymentMethod('cod')}
+                      className="px-3 py-1.5 bg-[#13202C] hover:bg-[#1E3142] text-white text-[11px] font-bold rounded-lg transition-colors cursor-pointer"
+                    >
+                      التبديل للدفع كاش عند الاستلام
+                    </button>
+                  </div>
+                )}
+
+                {isCreditPayment &&
+                  hasCompanyAffiliation &&
+                  isVerifiedEmployee &&
+                  resolvedLimit.totalLimit > 0 && (
                   <div
                     className={`p-3.5 rounded-xl border text-xs space-y-2.5 ${
                       exceedsAvailableCredit
@@ -2336,6 +2447,47 @@ export function CartCheckoutDrawer({
 
               {/* Compact Collapsible Helper Tools & Suggestions (Collapsed by Default to Reduce Clutter) */}
               <div className="pt-3 border-t border-slate-200 space-y-2.5">
+                {usableChristmasPrize && (christmasCampaign.enabled || usableChristmasPrize) && (
+                  <div
+                    className={`w-full p-3 rounded-xl text-white border border-amber-300/50 flex flex-wrap items-center justify-between gap-2 shadow-xs ${
+                      isRamadanGift
+                        ? 'bg-gradient-to-l from-[#0F172A] via-[#064E3B] to-[#78350F]'
+                        : 'bg-gradient-to-l from-[#7F1D1D] to-[#064E3B]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-8 h-8 rounded-lg bg-amber-400 text-slate-950 flex items-center justify-center shrink-0">
+                        <Gift className="w-4 h-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-xs font-extrabold text-amber-200 truncate">
+                          {isRamadanGift ? 'هدية رمضان كريم جاهزة' : 'هدية الكريسماس جاهزة'}:{' '}
+                          {usableChristmasPrize.titleAr}
+                        </div>
+                        <div className="text-[11px] text-amber-50/90 truncate">
+                          كود {usableChristmasPrize.promoCode}
+                          {usableChristmasPrize.minOrderAmount > 0
+                            ? ` · حد أدنى ${formatEGP(usableChristmasPrize.minOrderAmount)}`
+                            : ' · بدون حد أدنى'}
+                        </div>
+                      </div>
+                    </div>
+                    {appliedPromo?.code === usableChristmasPrize.promoCode ? (
+                      <span className="text-[11px] font-extrabold text-emerald-950 bg-emerald-300 px-2.5 py-1 rounded-lg whitespace-nowrap">
+                        مفعّلة في الطلب
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleApplyChristmasGift}
+                        className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        تفعيل الهدية الآن
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-bold text-slate-500">
                     أدوات مساعدة وخصومات (اختياري)
@@ -3065,7 +3217,8 @@ export function CartCheckoutDrawer({
                   submitting ||
                   isAccountSuspended ||
                   exceedsAvailableCredit ||
-                  creditBlockedNoCompany
+                  creditBlockedNoCompany ||
+                  creditBlockedNoOwnerLimit
                 }
                 onClick={handleConfirmOrder}
                 className="w-full py-3.5 px-5 bg-[#C86D24] text-white text-sm font-bold rounded-xl hover:bg-[#AE5D1D] disabled:opacity-50 transition-colors cursor-pointer"
@@ -3082,6 +3235,8 @@ export function CartCheckoutDrawer({
                   ? 'الدفع كاش أو فيزا فقط للحساب بدون شركة'
                   : creditBlockedUnverified
                   ? 'توثيق الحساب أولاً لتفعيل الدفع الآجل'
+                  : creditBlockedNoOwnerLimit
+                  ? 'بانتظار منح الحد الائتماني من مالك الموقع'
                   : exceedsAvailableCredit
                   ? 'الرصيد المتاح لا يكفي — عدّل السلة أو اختر كاش أو إنستا باي'
                   : paymentMethod === 'instapay_wallet'

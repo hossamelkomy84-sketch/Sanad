@@ -301,7 +301,7 @@ export function ServicePaymentSelector({
               <div className="bg-white border border-indigo-200/80 rounded-lg p-2.5 flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="text-[10px] font-semibold text-slate-500">
-                    {isEn ? 'InstaPay Handle' : 'عنوان إنستا باي'}
+                    {isEn ? 'InstaPay Number / Handle' : 'رقم / عنوان إنستا باي'}
                   </div>
                   <div className="text-xs font-bold text-[#13202C] font-mono-nums truncate" dir="ltr">
                     {storeAccounts.instapayHandle}
@@ -332,7 +332,7 @@ export function ServicePaymentSelector({
               <div className="bg-white border border-indigo-200/80 rounded-lg p-2.5 flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="text-[10px] font-semibold text-slate-500">
-                    {isEn ? 'E-Wallet Number' : 'رقم المحفظة الإلكترونية'}
+                    {isEn ? 'Vodafone Cash / E-Wallet' : 'فودافون كاش / المحفظة'}
                   </div>
                   <div className="text-xs font-bold text-[#13202C] font-mono-nums truncate" dir="ltr">
                     {storeAccounts.walletNumber}

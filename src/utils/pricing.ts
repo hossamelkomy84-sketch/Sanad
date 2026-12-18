@@ -1,4 +1,4 @@
-import { CartItem, OrderItem, PaymentMethod } from '../types';
+import { CartItem, CategoryId, OrderItem, PaymentMethod } from '../types';
 
 // Internal cost formula constants — never exposed to customers in the UI.
 export const INTERNAL_DELIVERY_PER_UNIT_EGP = 30;
@@ -50,13 +50,29 @@ const INTERNAL_PAYMENT_MARKUP: Record<PaymentMethod, number> = {
 };
 
 /**
- * Computes the direct final price displayed to the customer for a single unit.
- * Formula: (basePrice + 30 EGP delivery) * (1 + paymentRate)
+ * Categories sold at exact partner menu prices (no per-unit +30 EGP internal delivery markup;
+ * customer pays menu price + single order shipping fee, and Sanad deducts 5% commission from the partner).
  */
-export function calculateFinalUnitPrice(basePrice: number, method: PaymentMethod): number {
+export function isDirectMenuPriceCategory(category?: CategoryId): boolean {
+  return category === 'restaurants_cafes' || category === 'oriental_sweets';
+}
+
+/**
+ * Computes the direct final price displayed to the customer for a single unit.
+ * Restaurant, cafe & oriental sweets menu items sell at their exact menu price (plus the single
+ * per-order delivery fee at checkout); other store items use (basePrice + 30 EGP internal delivery) * (1 + paymentRate).
+ */
+export function calculateFinalUnitPrice(
+  basePrice: number,
+  method: PaymentMethod,
+  category?: CategoryId
+): number {
   const safeBase = Number.isFinite(basePrice) && basePrice > 0 ? basePrice : 0;
   const rate = INTERNAL_PAYMENT_MARKUP[method] ?? 0;
-  return Math.round((safeBase + INTERNAL_DELIVERY_PER_UNIT_EGP) * (1 + rate));
+  const perUnitInternalDelivery = isDirectMenuPriceCategory(category)
+    ? 0
+    : INTERNAL_DELIVERY_PER_UNIT_EGP;
+  return Math.round((safeBase + perUnitInternalDelivery) * (1 + rate));
 }
 
 /**
@@ -66,11 +82,12 @@ export function calculateFinalUnitPrice(basePrice: number, method: PaymentMethod
 export function calculateWeightedUnitPrice(
   basePricePerKg: number,
   method: PaymentMethod,
-  weightKg = 1
+  weightKg = 1,
+  category?: CategoryId
 ): number {
   const safeBase = Number.isFinite(basePricePerKg) && basePricePerKg > 0 ? basePricePerKg : 0;
   const safeWeight = Number.isFinite(weightKg) && weightKg > 0 ? weightKg : 1;
-  return calculateFinalUnitPrice(safeBase * safeWeight, method);
+  return calculateFinalUnitPrice(safeBase * safeWeight, method, category);
 }
 
 /**
@@ -202,6 +219,7 @@ export function calculateCartFinancials(
   shippingFeeEgp: number = DEFAULT_STORE_SHIPPING_FEE_EGP
 ) {
   let totalUnits = 0;
+  let nonRestaurantUnits = 0;
   let baseTotal = 0;
   let subtotal = 0;
   let merchantAppProfitTotal = 0;
@@ -222,10 +240,14 @@ export function calculateCartFinancials(
         : 0;
       const extrasBasePrice = Math.round((sizeExtra + addonsExtra) * 100) / 100;
       const effectiveBasePrice = Math.round((product.basePrice * safeWeight + extrasBasePrice) * 100) / 100;
-      const unitFinalPrice = calculateFinalUnitPrice(effectiveBasePrice, method);
+      const unitFinalPrice = calculateFinalUnitPrice(effectiveBasePrice, method, product.category);
       const lineFinalTotal = unitFinalPrice * qty;
 
       totalUnits += qty;
+      const isDirectMenu = isDirectMenuPriceCategory(product.category);
+      if (!isDirectMenu) {
+        nonRestaurantUnits += qty;
+      }
       baseTotal += effectiveBasePrice * qty;
       subtotal += lineFinalTotal;
 
@@ -243,36 +265,52 @@ export function calculateCartFinancials(
         item.merchantId = product.merchantId;
         item.merchantShopName = product.merchantShopName;
 
-        // Track hidden 5% app profit on confirmed merchant products (never shown to customers)
-        const hasConfirmedProfit =
-          product.supervisorPriceConfirmed === true ||
-          (typeof product.appProfitPercent === 'number' && product.appProfitPercent > 0);
-        if (hasConfirmedProfit) {
-          const origPerUnit =
-            typeof product.merchantOriginalPrice === 'number' && product.merchantOriginalPrice > 0
-              ? product.merchantOriginalPrice
-              : Math.round((product.basePrice / 1.05) * 100) / 100;
-          const effectiveMerchantOriginal =
-            Math.round((origPerUnit * safeWeight + extrasBasePrice) * 100) / 100;
-          const profitPct =
-            typeof product.appProfitPercent === 'number' && product.appProfitPercent > 0
-              ? product.appProfitPercent
-              : MERCHANT_APP_PROFIT_PERCENT;
-          const rawProfitPerUnit =
-            typeof product.appProfitAmount === 'number' && product.appProfitAmount >= 0
-              ? product.appProfitAmount
-              : Math.max(0, product.basePrice - origPerUnit);
-          const appProfitUnitAmount = Math.round(rawProfitPerUnit * safeWeight * 100) / 100;
-          const appProfitLineTotal = Math.round(appProfitUnitAmount * qty * 100) / 100;
-
-          item.merchantOriginalPrice = effectiveMerchantOriginal;
-          item.appProfitPercent = profitPct;
+        if (isDirectMenu) {
+          // Restaurants, cafes & sweets: customer pays exact menu price, Sanad deducts strictly 5% commission from the partner
+          const appProfitUnitAmount = Math.round(effectiveBasePrice * 0.05 * 100) / 100;
+          const appProfitLineTotal = Math.round(effectiveBasePrice * qty * 0.05 * 100) / 100;
+          item.merchantOriginalPrice = effectiveBasePrice;
+          item.appProfitPercent = MERCHANT_APP_PROFIT_PERCENT;
           item.appProfitUnitAmount = appProfitUnitAmount;
           item.appProfitLineTotal = appProfitLineTotal;
-          merchantAppProfitTotal = Math.round((merchantAppProfitTotal + appProfitLineTotal) * 100) / 100;
-        } else if (typeof product.merchantOriginalPrice === 'number' && product.merchantOriginalPrice > 0) {
-          item.merchantOriginalPrice =
-            Math.round((product.merchantOriginalPrice * safeWeight + extrasBasePrice) * 100) / 100;
+          merchantAppProfitTotal =
+            Math.round((merchantAppProfitTotal + appProfitLineTotal) * 100) / 100;
+        } else {
+          // Track hidden 5% app profit on confirmed non-restaurant merchant products (never shown to customers)
+          const hasConfirmedProfit =
+            product.supervisorPriceConfirmed === true ||
+            (typeof product.appProfitPercent === 'number' && product.appProfitPercent > 0);
+          if (hasConfirmedProfit) {
+            const origPerUnit =
+              typeof product.merchantOriginalPrice === 'number' && product.merchantOriginalPrice > 0
+                ? product.merchantOriginalPrice
+                : Math.round((product.basePrice / 1.05) * 100) / 100;
+            const effectiveMerchantOriginal =
+              Math.round((origPerUnit * safeWeight + extrasBasePrice) * 100) / 100;
+            const profitPct =
+              typeof product.appProfitPercent === 'number' && product.appProfitPercent > 0
+                ? product.appProfitPercent
+                : MERCHANT_APP_PROFIT_PERCENT;
+            const rawProfitPerUnit =
+              typeof product.appProfitAmount === 'number' && product.appProfitAmount >= 0
+                ? product.appProfitAmount
+                : Math.max(0, product.basePrice - origPerUnit);
+            const appProfitUnitAmount = Math.round(rawProfitPerUnit * safeWeight * 100) / 100;
+            const appProfitLineTotal = Math.round(appProfitUnitAmount * qty * 100) / 100;
+
+            item.merchantOriginalPrice = effectiveMerchantOriginal;
+            item.appProfitPercent = profitPct;
+            item.appProfitUnitAmount = appProfitUnitAmount;
+            item.appProfitLineTotal = appProfitLineTotal;
+            merchantAppProfitTotal =
+              Math.round((merchantAppProfitTotal + appProfitLineTotal) * 100) / 100;
+          } else if (
+            typeof product.merchantOriginalPrice === 'number' &&
+            product.merchantOriginalPrice > 0
+          ) {
+            item.merchantOriginalPrice =
+              Math.round((product.merchantOriginalPrice * safeWeight + extrasBasePrice) * 100) / 100;
+          }
         }
       }
       if (selectedSize?.label) {
@@ -296,7 +334,7 @@ export function calculateCartFinancials(
       : DEFAULT_STORE_SHIPPING_FEE_EGP;
   const codShippingFee = cartItems.length > 0 ? safeDeliveryFee : 0;
   const finalTotal = cartItems.length > 0 ? itemsAfterRewards + codShippingFee : 0;
-  const shippingTotal = totalUnits * INTERNAL_DELIVERY_PER_UNIT_EGP + codShippingFee;
+  const shippingTotal = nonRestaurantUnits * INTERNAL_DELIVERY_PER_UNIT_EGP + codShippingFee;
   const monthlyInstallment = calculateMonthlyAmount(finalTotal, method);
 
   return {
@@ -322,4 +360,19 @@ export function formatEGP(amount: number): string {
     return `${rounded.toLocaleString('en-US')} EGP`;
   }
   return `${rounded.toLocaleString('ar-EG')} ج.م`;
+}
+
+/**
+ * Formats EGP amounts preserving exact piastres (up to 2 decimal places) when non-integer,
+ * used for transparent 5% commission & 95% net partner settlement breakdowns.
+ */
+export function formatEGPExact(amount: number): string {
+  const safe = Number.isFinite(amount) ? Math.round(amount * 100) / 100 : 0;
+  const hasFraction = Math.abs(safe - Math.round(safe)) > 0.001;
+  const isEn = typeof window !== 'undefined' && window.__sanadLang === 'en';
+  const formatted = safe.toLocaleString(isEn ? 'en-US' : 'ar-EG', {
+    minimumFractionDigits: hasFraction ? 2 : 0,
+    maximumFractionDigits: hasFraction ? 2 : 0,
+  });
+  return isEn ? `${formatted} EGP` : `${formatted} ج.م`;
 }

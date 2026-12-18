@@ -56,7 +56,7 @@ export const RecentlyViewedStrip = memo(function RecentlyViewedStrip({
 
       <div className="flex items-stretch gap-3 overflow-x-auto pb-1 snap-x">
         {products.map((product) => {
-          const finalPrice = calculateFinalUnitPrice(product.basePrice, paymentMethod);
+          const finalPrice = calculateFinalUnitPrice(product.basePrice, paymentMethod, product.category);
           const outOfStock = product.stock <= 0;
           return (
             <div

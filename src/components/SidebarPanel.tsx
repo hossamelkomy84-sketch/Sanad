@@ -738,7 +738,7 @@ export function SidebarPanel({
       <div className="px-5 py-3.5 border-t border-slate-200 bg-[#F8F9FA] flex items-center justify-between gap-2 text-[11px] text-slate-500">
         <div className="min-w-0">
           <div className="font-semibold text-[#13202C] truncate">
-            شركة سند للتوريدات · منذ 2022
+            شركة سند للتوريدات · منذ 2026
           </div>
           <div className="mt-0.5 truncate">طبقاً لأحكام الشريعة الإسلامية</div>
         </div>

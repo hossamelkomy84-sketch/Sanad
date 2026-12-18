@@ -494,11 +494,11 @@ export function RestaurantMenuView({
                 {isOfferSection ? (
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                     {section.items.map((product) => {
-                      const finalPrice = calculateFinalUnitPrice(product.basePrice, paymentMethod);
+                      const finalPrice = calculateFinalUnitPrice(product.basePrice, paymentMethod, product.category);
                       const comparePrice =
                         typeof product.compareAtBasePrice === 'number' &&
                         product.compareAtBasePrice > product.basePrice
-                          ? calculateFinalUnitPrice(product.compareAtBasePrice, paymentMethod)
+                          ? calculateFinalUnitPrice(product.compareAtBasePrice, paymentMethod, product.category)
                           : null;
                       const savings =
                         comparePrice && comparePrice > finalPrice
@@ -582,11 +582,11 @@ export function RestaurantMenuView({
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-4">
                     {section.items.map((product) => {
-                      const finalPrice = calculateFinalUnitPrice(product.basePrice, paymentMethod);
+                      const finalPrice = calculateFinalUnitPrice(product.basePrice, paymentMethod, product.category);
                       const comparePrice =
                         typeof product.compareAtBasePrice === 'number' &&
                         product.compareAtBasePrice > product.basePrice
-                          ? calculateFinalUnitPrice(product.compareAtBasePrice, paymentMethod)
+                          ? calculateFinalUnitPrice(product.compareAtBasePrice, paymentMethod, product.category)
                           : null;
                       const isWishlisted = wishlistIdSet.has(product.id);
                       const itemRating = ratingsMap[product.id];

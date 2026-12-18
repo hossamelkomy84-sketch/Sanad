@@ -12,10 +12,12 @@ import {
   Navigation,
   Phone,
   Radio,
+  Receipt,
   Send,
   ShieldCheck,
   Star,
   Users,
+  Wallet,
   Waves,
   XCircle,
 } from 'lucide-react';
@@ -28,13 +30,22 @@ import {
   CarDriver,
   CarIntercityRequest,
   CarRide,
+  getSanadCarRidePreferenceLabel,
   INTERCITY_APP_FEE_PERCENT,
+  resolveSanadCarVehicleType,
   SANAD_BEACH_VEHICLE_META,
+  SANAD_CAR_VEHICLE_TYPE_META,
+  SanadCarVehicleType,
 } from '../types';
 import { formatEGP } from '../utils/pricing';
-import { MATROUH_DEFAULT_CENTER } from '../utils/matrouhGeo';
+import {
+  MATROUH_CAR_PRICING,
+  MATROUH_DEFAULT_CENTER,
+  resolveCarRideCommission,
+} from '../utils/matrouhGeo';
 import { buildWhatsAppUrl } from '../utils/whatsappMessages';
 import { SanadCarTripStatusIndicator } from './SanadCarTripStatusIndicator';
+import { NationalIdPhotoPreview } from './NationalIdPhotoUploader';
 
 interface SupervisorCarManagerProps {
   userUid: string;
@@ -53,6 +64,7 @@ export function SupervisorCarManager({
 }: SupervisorCarManagerProps) {
   const [section, setSection] = useState<'drivers' | 'rides' | 'intercity'>('drivers');
   const [driverFilter, setDriverFilter] = useState<'all' | 'pending' | 'approved' | 'online'>('all');
+  const [driverVehicleFilter, setDriverVehicleFilter] = useState<'all' | 'taxi' | 'private'>('all');
   const [intercityFilter, setIntercityFilter] = useState<'all' | 'beaches' | 'pending_quote' | 'quoted' | 'confirmed'>('all');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [rejectingId, setRejectingId] = useState<string | null>(null);
@@ -77,7 +89,31 @@ export function SupervisorCarManager({
       ['searching', 'accepted', 'driver_arrived', 'in_progress'].includes(r.status)
     ).length;
     const completedRides = rides.filter((r) => r.status === 'completed');
-    const totalFareCompleted = completedRides.reduce((acc, r) => acc + (r.totalFareEgp || 0), 0);
+    let totalFareCompleted = 0;
+    let totalLocalCommissionEgp = 0;
+    let totalLocalDriverNetEgp = 0;
+    let unsettledLocalCommissionEgp = 0;
+    let settledLocalCommissionEgp = 0;
+    let unsettledLocalRidesCount = 0;
+
+    for (const r of completedRides) {
+      const comm = resolveCarRideCommission(r);
+      totalFareCompleted += comm.totalFareEgp;
+      totalLocalCommissionEgp += comm.commissionAmountEgp;
+      totalLocalDriverNetEgp += comm.driverNetEgp;
+      const isCash = !r.paymentMethod || r.paymentMethod === 'cod';
+      if (isCash) {
+        if (r.commissionSettled) {
+          settledLocalCommissionEgp += comm.commissionAmountEgp;
+        } else {
+          unsettledLocalCommissionEgp += comm.commissionAmountEgp;
+          unsettledLocalRidesCount += 1;
+        }
+      } else {
+        settledLocalCommissionEgp += comm.commissionAmountEgp;
+      }
+    }
+
     const pendingIntercity = intercityRequests.filter((r) => r.status === 'pending_quote').length;
     const confirmedIntercity = intercityRequests.filter((r) => r.status === 'confirmed').length;
     const beachesCount = intercityRequests.filter((r) => r.serviceKind === 'beaches').length;
@@ -90,13 +126,58 @@ export function SupervisorCarManager({
       onlineDrivers,
       activeRides,
       completedCount: completedRides.length,
-      totalFareCompleted,
+      totalFareCompleted: Math.round(totalFareCompleted * 100) / 100,
+      totalLocalCommissionEgp: Math.round(totalLocalCommissionEgp * 100) / 100,
+      totalLocalDriverNetEgp: Math.round(totalLocalDriverNetEgp * 100) / 100,
+      unsettledLocalCommissionEgp: Math.round(unsettledLocalCommissionEgp * 100) / 100,
+      settledLocalCommissionEgp: Math.round(settledLocalCommissionEgp * 100) / 100,
+      unsettledLocalRidesCount,
       pendingIntercity,
       confirmedIntercity,
       beachesCount,
       intercityAppFeeTotal,
     };
   }, [drivers, rides, intercityRequests]);
+
+  const driverCommissionMap = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        completedCount: number;
+        totalFare: number;
+        totalCommission: number;
+        totalNet: number;
+        unsettledCashCommission: number;
+        unsettledRideIds: string[];
+      }
+    >();
+
+    for (const ride of rides) {
+      if (ride.status !== 'completed' || !ride.driverId) continue;
+      const comm = resolveCarRideCommission(ride);
+      const isCash = !ride.paymentMethod || ride.paymentMethod === 'cod';
+      const entry = map.get(ride.driverId) ?? {
+        completedCount: 0,
+        totalFare: 0,
+        totalCommission: 0,
+        totalNet: 0,
+        unsettledCashCommission: 0,
+        unsettledRideIds: [],
+      };
+      entry.completedCount += 1;
+      entry.totalFare = Math.round((entry.totalFare + comm.totalFareEgp) * 100) / 100;
+      entry.totalCommission = Math.round((entry.totalCommission + comm.commissionAmountEgp) * 100) / 100;
+      entry.totalNet = Math.round((entry.totalNet + comm.driverNetEgp) * 100) / 100;
+      if (isCash && !ride.commissionSettled) {
+        entry.unsettledCashCommission =
+          Math.round((entry.unsettledCashCommission + comm.commissionAmountEgp) * 100) / 100;
+        entry.unsettledRideIds.push(ride.id);
+      }
+      map.set(ride.driverId, entry);
+    }
+
+    return map;
+  }, [rides]);
 
   const filteredIntercity = useMemo(() => {
     return intercityRequests.filter((r) => {
@@ -108,14 +189,27 @@ export function SupervisorCarManager({
     });
   }, [intercityRequests, intercityFilter]);
 
+  const driverVehicleCounts = useMemo(() => {
+    let taxi = 0;
+    let privateCar = 0;
+    for (const d of drivers) {
+      if (resolveSanadCarVehicleType(d.vehicleType) === 'taxi') taxi += 1;
+      else privateCar += 1;
+    }
+    return { taxi, private: privateCar };
+  }, [drivers]);
+
   const filteredDrivers = useMemo(() => {
     return drivers.filter((d) => {
+      if (driverVehicleFilter !== 'all' && resolveSanadCarVehicleType(d.vehicleType) !== driverVehicleFilter) {
+        return false;
+      }
       if (driverFilter === 'pending') return d.status === 'pending';
       if (driverFilter === 'approved') return d.status === 'approved' && d.active;
       if (driverFilter === 'online') return d.status === 'approved' && d.active && d.isOnline;
       return true;
     });
-  }, [drivers, driverFilter]);
+  }, [drivers, driverFilter, driverVehicleFilter]);
 
   async function handleApproveDriver(driver: CarDriver) {
     setBusyId(driver.id);
@@ -131,11 +225,13 @@ export function SupervisorCarManager({
       });
       // Initialize PII-free map pin doc (offline until driver toggles shift ON)
       const ratingAvg = driver.ratingCount > 0 ? driver.ratingSum / driver.ratingCount : 0;
+      const vType = resolveSanadCarVehicleType(driver.vehicleType);
       await setDoc(
         doc(db, 'carMapPins', driver.id),
         {
           driverUid: driver.ownerUid,
           driverName: driver.driverName,
+          vehicleType: vType,
           carBrandModel: driver.carBrandModel,
           carYear: driver.carYear,
           carColor: driver.carColor,
@@ -151,7 +247,9 @@ export function SupervisorCarManager({
         },
         { merge: true }
       );
-      setFeedback(`تم اعتماد الكابتن ${driver.driverName} (${driver.carBrandModel}) بنجاح — يمكنه الآن تفعيل الوردية والظهور على الخريطة.`);
+      setFeedback(
+        `تم اعتماد الكابتن ${driver.driverName} (${SANAD_CAR_VEHICLE_TYPE_META[vType].label} — ${driver.carBrandModel}) بنجاح — يمكنه الآن تفعيل الوردية والظهور على الخريطة.`
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `carDrivers/${driver.id}`);
     } finally {
@@ -177,6 +275,7 @@ export function SupervisorCarManager({
         {
           driverUid: driver.ownerUid,
           driverName: driver.driverName,
+          vehicleType: resolveSanadCarVehicleType(driver.vehicleType),
           carBrandModel: driver.carBrandModel,
           carYear: driver.carYear,
           carColor: driver.carColor,
@@ -220,6 +319,7 @@ export function SupervisorCarManager({
         {
           driverUid: driver.ownerUid,
           driverName: driver.driverName,
+          vehicleType: resolveSanadCarVehicleType(driver.vehicleType),
           carBrandModel: driver.carBrandModel,
           carYear: driver.carYear,
           carColor: driver.carColor,
@@ -247,6 +347,47 @@ export function SupervisorCarManager({
     }
   }
 
+  async function handleChangeDriverVehicleType(driver: CarDriver, nextType: SanadCarVehicleType) {
+    setBusyId(driver.id);
+    setFeedback(null);
+    try {
+      await updateDoc(doc(db, 'carDrivers', driver.id), {
+        vehicleType: nextType,
+        updatedAt: serverTimestamp(),
+      });
+      if (driver.status === 'approved') {
+        await setDoc(
+          doc(db, 'carMapPins', driver.id),
+          {
+            driverUid: driver.ownerUid,
+            driverName: driver.driverName,
+            vehicleType: nextType,
+            carBrandModel: driver.carBrandModel,
+            carYear: driver.carYear,
+            carColor: driver.carColor,
+            plateNumber: driver.plateNumber,
+            areaLabel: driver.areaLabel || 'مرسى مطروح',
+            isOnline: Boolean(driver.isOnline),
+            lat: driver.lat || MATROUH_DEFAULT_CENTER.lat,
+            lng: driver.lng || MATROUH_DEFAULT_CENTER.lng,
+            ratingAvg: driver.ratingCount > 0 ? Math.round((driver.ratingSum / driver.ratingCount) * 10) / 10 : 0,
+            ratingCount: driver.ratingCount || 0,
+            tripsCount: driver.tripsCount || 0,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      }
+      setFeedback(
+        `تم تحديث تصنيف سيارة الكابتن ${driver.driverName} إلى «${SANAD_CAR_VEHICLE_TYPE_META[nextType].label}».`
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `carDrivers/${driver.id}`);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   async function handleSupervisorCancelRide(ride: CarRide) {
     setBusyId(ride.id);
     setFeedback(null);
@@ -260,6 +401,59 @@ export function SupervisorCarManager({
       setFeedback(`تم إلغاء المشوار رقم ${ride.rideNumber}.`);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `carRides/${ride.id}`);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleToggleRideCommissionSettled(ride: CarRide, nextSettled: boolean) {
+    setBusyId(ride.id);
+    setFeedback(null);
+    const comm = resolveCarRideCommission(ride);
+    try {
+      await updateDoc(doc(db, 'carRides', ride.id), {
+        commissionSettled: nextSettled,
+        commissionSettledAt: serverTimestamp(),
+        commissionSettledByName: nextSettled ? (userDisplayName || 'مشرف سند').slice(0, 120) : '',
+        updatedAt: serverTimestamp(),
+      });
+      setFeedback(
+        nextSettled
+          ? `تم تأكيد تحصيل عمولة شركة سند (${formatEGP(comm.commissionAmountEgp)}) للمشوار #${ride.rideNumber} بنجاح ✓`
+          : `تم التراجع وإعادة عمولة المشوار #${ride.rideNumber} (${formatEGP(comm.commissionAmountEgp)}) كعمولة مستحقة للتحصيل.`
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `carRides/${ride.id}`);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleSettleAllDriverCommissions(
+    driver: CarDriver,
+    rideIds: string[],
+    amountEgp: number
+  ) {
+    if (rideIds.length === 0) return;
+    setBusyId(driver.id);
+    setFeedback(null);
+    try {
+      const settlerName = (userDisplayName || 'مشرف سند').slice(0, 120);
+      await Promise.all(
+        rideIds.map((rideId) =>
+          updateDoc(doc(db, 'carRides', rideId), {
+            commissionSettled: true,
+            commissionSettledAt: serverTimestamp(),
+            commissionSettledByName: settlerName,
+            updatedAt: serverTimestamp(),
+          })
+        )
+      );
+      setFeedback(
+        `تم تأكيد تحصيل كامل عمولة شركة سند المستحقة من الكابتن ${driver.driverName} بإجمالي ${formatEGP(amountEgp)} (عن ${rideIds.length} مشوار) ✓`
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `carRides/${rideIds[0]}`);
     } finally {
       setBusyId(null);
     }
@@ -382,11 +576,11 @@ export function SupervisorCarManager({
           </div>
           <h2 className="text-lg font-extrabold">اعتماد أصحاب السيارات ومتابعة المشاوير المباشرة</h2>
           <p className="text-xs text-slate-300">
-            التسعيرة المعتمدة: 60 ج.م داخل كردون الـ 2 كم + 15 ج.م لكل كيلومتر إضافي داخل محافظة مطروح.
+            التسعيرة المعتمدة: 60 ج.م داخل كردون الـ 2 كم + 15 ج.م لكل كيلومتر إضافي داخل محافظة مطروح • عمولة شركة سند: {MATROUH_CAR_PRICING.companyCommissionPercent}% تُخصم من كل مشوار وتُحصّل من الكابتن.
           </p>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center">
           <div className="px-3 py-2 rounded-xl bg-white/10">
             <div className="font-mono-nums text-lg font-extrabold text-amber-300">
               {stats.pendingDrivers}
@@ -411,6 +605,14 @@ export function SupervisorCarManager({
             </div>
             <div className="text-[11px] text-slate-300">
               مكتمل ({stats.completedCount})
+            </div>
+          </div>
+          <div className="px-3 py-2 rounded-xl bg-rose-500/20 border border-rose-400/30 col-span-2 sm:col-span-1">
+            <div className="font-mono-nums text-lg font-extrabold text-amber-300">
+              {formatEGP(stats.unsettledLocalCommissionEgp)}
+            </div>
+            <div className="text-[11px] text-rose-100 font-bold">
+              عمولة مستحقة للتحصيل
             </div>
           </div>
         </div>
@@ -531,6 +733,29 @@ export function SupervisorCarManager({
                 {f.label}
               </button>
             ))}
+            <span className="text-slate-300 mx-0.5">|</span>
+            {(
+              [
+                { id: 'all', label: 'كل الأنواع' },
+                { id: 'taxi', label: `تاكسي (${driverVehicleCounts.taxi})` },
+                { id: 'private', label: `ملاكي (${driverVehicleCounts.private})` },
+              ] as const
+            ).map((vf) => (
+              <button
+                key={vf.id}
+                type="button"
+                onClick={() => setDriverVehicleFilter(vf.id)}
+                className={`px-2.5 py-1.5 rounded-lg font-bold border transition-colors cursor-pointer ${
+                  driverVehicleFilter === vf.id
+                    ? vf.id === 'taxi'
+                      ? 'bg-amber-400 text-[#13202C] border-amber-500'
+                      : 'bg-[#13202C] text-white border-[#13202C]'
+                    : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
+                }`}
+              >
+                {vf.label}
+              </button>
+            ))}
           </div>
         )}
       </div>
@@ -545,7 +770,12 @@ export function SupervisorCarManager({
           ) : (
             filteredDrivers.map((driver) => {
               const statusMeta = CAR_DRIVER_STATUS_META[driver.status];
+              const vType = resolveSanadCarVehicleType(driver.vehicleType);
+              const vMeta = SANAD_CAR_VEHICLE_TYPE_META[vType];
+              const nextToggleType: SanadCarVehicleType = vType === 'taxi' ? 'private' : 'taxi';
               const isBusy = busyId === driver.id;
+              const driverComm =
+                driverCommissionMap.get(driver.id) ?? driverCommissionMap.get(driver.ownerUid);
               return (
                 <div
                   key={driver.id}
@@ -557,6 +787,11 @@ export function SupervisorCarManager({
                         <h3 className="text-sm sm:text-base font-extrabold text-[#13202C]">
                           {driver.driverName}
                         </h3>
+                        <span
+                          className={`text-[11px] font-extrabold px-2 py-0.5 rounded-md border ${vMeta.badgeClass}`}
+                        >
+                          {vMeta.label}
+                        </span>
                         <span
                           className={`text-[11px] font-bold px-2 py-0.5 rounded-md border ${statusMeta.bgClass} ${statusMeta.textClass}`}
                         >
@@ -607,6 +842,12 @@ export function SupervisorCarManager({
                           {driver.notes && <span>ملاحظات: {driver.notes}</span>}
                         </div>
                       )}
+
+                      <NationalIdPhotoPreview
+                        frontImageUrl={driver.idCardFrontImageUrl}
+                        backImageUrl={driver.idCardBackImageUrl}
+                        holderName={driver.driverName}
+                      />
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -695,14 +936,99 @@ export function SupervisorCarManager({
                     </div>
                   )}
 
-                  <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-slate-100 text-[11px] text-slate-500">
-                    <span>عدد المشاوير المكتملة: <strong className="text-[#13202C] font-mono-nums">{driver.tripsCount || 0}</strong></span>
-                    {driver.approvedByName && (
-                      <span>المراجعة بواسطة: <strong className="text-[#13202C]">{driver.approvedByName}</strong></span>
-                    )}
-                    {driver.rejectionReason && (
-                      <span className="text-rose-700">سبب الرفض: {driver.rejectionReason}</span>
-                    )}
+                  {driverComm && driverComm.completedCount > 0 && (
+                    <div
+                      className={`rounded-xl border p-3 flex flex-col md:flex-row md:items-center md:justify-between gap-2.5 text-xs ${
+                        driverComm.unsettledCashCommission > 0
+                          ? 'bg-amber-50/90 border-amber-300'
+                          : 'bg-emerald-50/60 border-emerald-200'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                        <span className="inline-flex items-center gap-1 font-extrabold text-[#13202C]">
+                          <Wallet className="w-3.5 h-3.5 text-[#C86D24]" />
+                          <span>حساب مشاوير مطروح ({driverComm.completedCount}):</span>
+                        </span>
+                        <span className="text-slate-700 font-bold">
+                          إجمالي الأجرة:{' '}
+                          <strong className="font-mono-nums text-[#13202C]">
+                            {formatEGP(driverComm.totalFare)}
+                          </strong>
+                        </span>
+                        <span className="text-emerald-800 font-bold">
+                          صافي الكابتن:{' '}
+                          <strong className="font-mono-nums">{formatEGP(driverComm.totalNet)}</strong>
+                        </span>
+                        <span className="text-rose-700 font-extrabold">
+                          عمولة سند ({MATROUH_CAR_PRICING.companyCommissionPercent}%):{' '}
+                          <strong className="font-mono-nums">
+                            {formatEGP(driverComm.totalCommission)}
+                          </strong>
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {driverComm.unsettledCashCommission > 0 ? (
+                          <>
+                            <span className="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-800 border border-rose-200 font-extrabold font-mono-nums text-[11px]">
+                              مستحق التحصيل: {formatEGP(driverComm.unsettledCashCommission)}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                void handleSettleAllDriverCommissions(
+                                  driver,
+                                  driverComm.unsettledRideIds,
+                                  driverComm.unsettledCashCommission
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold cursor-pointer disabled:opacity-60"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>تأكيد تحصيل العمولة ✓</span>
+                            </button>
+                            <a
+                              href={buildWhatsAppUrl(
+                                driver.driverPhone,
+                                `مرحباً كابتن ${driver.driverName} من إدارة سند كار — إجمالي مشاويرك المكتملة: ${formatEGP(driverComm.totalFare)}، صافي حسابك: ${formatEGP(driverComm.totalNet)}، وعمولة شركة سند (${MATROUH_CAR_PRICING.companyCommissionPercent}%) المستحقة للتوريد حالياً: ${formatEGP(driverComm.unsettledCashCommission)} عن عدد ${driverComm.unsettledRideIds.length} مشوار كاش.`
+                              )}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#13202C] hover:bg-[#1E3346] text-white text-[11px] font-extrabold"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              <span>مطالبة واتساب</span>
+                            </a>
+                          </>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-extrabold">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>لا توجد عمولات مستحقة — تمت التسوية ✓</span>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 text-[11px] text-slate-500">
+                    <div className="flex flex-wrap items-center gap-4">
+                      <span>عدد المشاوير المكتملة: <strong className="text-[#13202C] font-mono-nums">{driver.tripsCount || 0}</strong></span>
+                      {driver.approvedByName && (
+                        <span>المراجعة بواسطة: <strong className="text-[#13202C]">{driver.approvedByName}</strong></span>
+                      )}
+                      {driver.rejectionReason && (
+                        <span className="text-rose-700">سبب الرفض: {driver.rejectionReason}</span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleChangeDriverVehicleType(driver, nextToggleType)}
+                      className="text-[11px] font-bold text-[#13202C] hover:text-[#C86D24] underline cursor-pointer disabled:opacity-50"
+                    >
+                      تغيير التصنيف إلى {SANAD_CAR_VEHICLE_TYPE_META[nextToggleType].label}
+                    </button>
                   </div>
                 </div>
               );
@@ -714,6 +1040,48 @@ export function SupervisorCarManager({
       {/* RIDES LOG */}
       {section === 'rides' && (
         <div className="space-y-3">
+          {/* Commission Accounting Summary Strip */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="rounded-xl bg-white border border-slate-200 p-3.5">
+              <div className="text-[11px] text-slate-500 font-bold">إجمالي أجرة المشاوير المكتملة</div>
+              <div className="font-mono-nums text-lg font-extrabold text-[#13202C]">
+                {formatEGP(stats.totalFareCompleted)}
+              </div>
+              <div className="text-[10px] text-slate-500 font-semibold">
+                {stats.completedCount} مشوار مكتمل
+              </div>
+            </div>
+            <div className="rounded-xl bg-white border border-slate-200 p-3.5">
+              <div className="text-[11px] text-slate-500 font-bold">
+                إجمالي عمولة شركة سند ({MATROUH_CAR_PRICING.companyCommissionPercent}%)
+              </div>
+              <div className="font-mono-nums text-lg font-extrabold text-[#C86D24]">
+                {formatEGP(stats.totalLocalCommissionEgp)}
+              </div>
+              <div className="text-[10px] text-slate-500 font-semibold">
+                صافي الكباتن: {formatEGP(stats.totalLocalDriverNetEgp)}
+              </div>
+            </div>
+            <div className="rounded-xl bg-amber-50 border border-amber-300 p-3.5">
+              <div className="text-[11px] text-amber-900 font-bold">عمولة مستحقة التحصيل (كاش)</div>
+              <div className="font-mono-nums text-lg font-extrabold text-rose-700">
+                {formatEGP(stats.unsettledLocalCommissionEgp)}
+              </div>
+              <div className="text-[10px] text-amber-900 font-bold">
+                عن {stats.unsettledLocalRidesCount} مشوار غير مسوّى
+              </div>
+            </div>
+            <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3.5">
+              <div className="text-[11px] text-emerald-900 font-bold">عمولة تم تحصيلها / تسويتها</div>
+              <div className="font-mono-nums text-lg font-extrabold text-emerald-700">
+                {formatEGP(stats.settledLocalCommissionEgp)}
+              </div>
+              <div className="text-[10px] text-emerald-800 font-semibold">
+                محصّلة كاش أو مخصومة إلكترونياً
+              </div>
+            </div>
+          </div>
+
           {rides.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
               لا توجد مشاوير مسجلة في سند كار بعد.
@@ -722,6 +1090,9 @@ export function SupervisorCarManager({
             rides.map((ride) => {
               const meta = CAR_RIDE_STATUS_META[ride.status];
               const canCancel = ['searching', 'accepted', 'driver_arrived'].includes(ride.status);
+              const comm = resolveCarRideCommission(ride);
+              const isCash = !ride.paymentMethod || ride.paymentMethod === 'cod';
+              const isCompleted = ride.status === 'completed';
               return (
                 <div
                   key={ride.id}
@@ -733,28 +1104,100 @@ export function SupervisorCarManager({
                         #{ride.rideNumber}
                       </span>
                       <span
+                        className={`text-[11px] font-extrabold px-2 py-0.5 rounded-md border ${
+                          ride.requestedVehicleType === 'taxi'
+                            ? 'bg-amber-100 text-amber-950 border-amber-300'
+                            : ride.requestedVehicleType === 'private'
+                              ? 'bg-sky-100 text-sky-950 border-sky-300'
+                              : 'bg-slate-100 text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        مطلوب: {getSanadCarRidePreferenceLabel(ride.requestedVehicleType)}
+                      </span>
+                      <span
                         className={`text-[11px] font-bold px-2 py-0.5 rounded-md border ${meta.bgClass} ${meta.textClass}`}
                       >
                         {meta.label}
                       </span>
+                      <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
+                        {isCash ? 'كاش مع الكابتن' : 'دفع إلكتروني'}
+                      </span>
                       <span className="text-xs font-extrabold text-[#C86D24] font-mono-nums">
-                        {formatEGP(ride.totalFareEgp)}
+                        {formatEGP(comm.totalFareEgp)}
                       </span>
                       <span className="text-[11px] text-slate-500 font-mono-nums">
                         ({ride.distanceKm.toFixed(1)} كم • ~{ride.durationMin} د)
                       </span>
                     </div>
 
-                    {canCancel && (
-                      <button
-                        type="button"
-                        disabled={busyId === ride.id}
-                        onClick={() => void handleSupervisorCancelRide(ride)}
-                        className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold cursor-pointer"
-                      >
-                        إلغاء المشوار
-                      </button>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {isCompleted && isCash && (
+                        ride.commissionSettled ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-extrabold">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>
+                                تم تحصيل العمولة ({formatEGP(comm.commissionAmountEgp)}) ✓
+                                {ride.commissionSettledByName ? ` — ${ride.commissionSettledByName}` : ''}
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              disabled={busyId === ride.id}
+                              onClick={() => void handleToggleRideCommissionSettled(ride, false)}
+                              className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 text-[11px] font-bold cursor-pointer"
+                            >
+                              تراجع
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busyId === ride.id}
+                            onClick={() => void handleToggleRideCommissionSettled(ride, true)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                          >
+                            <Receipt className="w-3.5 h-3.5" />
+                            <span>تأكيد تحصيل العمولة ({formatEGP(comm.commissionAmountEgp)}) ✓</span>
+                          </button>
+                        )
+                      )}
+
+                      {canCancel && (
+                        <button
+                          type="button"
+                          disabled={busyId === ride.id}
+                          onClick={() => void handleSupervisorCancelRide(ride)}
+                          className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold cursor-pointer"
+                        >
+                          إلغاء المشوار
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 3-Part Fare, Sanad Commission & Captain Net Breakdown */}
+                  <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-50 border border-slate-200 p-2.5 text-center text-xs">
+                    <div>
+                      <div className="text-[10px] text-slate-500 font-bold">إجمالي المشوار</div>
+                      <div className="font-mono-nums font-extrabold text-[#13202C]">
+                        {formatEGP(comm.totalFareEgp)}
+                      </div>
+                    </div>
+                    <div className="border-x border-slate-200 px-1">
+                      <div className="text-[10px] text-rose-700 font-bold">
+                        عمولة شركة سند ({comm.commissionPercent}%)
+                      </div>
+                      <div className="font-mono-nums font-extrabold text-rose-700">
+                        - {formatEGP(comm.commissionAmountEgp)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-emerald-700 font-bold">صافي حساب الكابتن</div>
+                      <div className="font-mono-nums font-extrabold text-emerald-700">
+                        {formatEGP(comm.driverNetEgp)}
+                      </div>
+                    </div>
                   </div>
 
                   {/* Live Trip Status Bar */}
@@ -784,7 +1227,9 @@ export function SupervisorCarManager({
                       {ride.driverId ? (
                         <>
                           <div className="font-bold text-[#13202C]">
-                            {ride.driverName} — {ride.carBrandModel} ({ride.plateNumber})
+                            {ride.driverName} —{' '}
+                            {SANAD_CAR_VEHICLE_TYPE_META[resolveSanadCarVehicleType(ride.vehicleType)].label} •{' '}
+                            {ride.carBrandModel} ({ride.plateNumber})
                           </div>
                           <a
                             href={`tel:${ride.driverPhone}`}

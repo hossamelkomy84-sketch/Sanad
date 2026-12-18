@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { Merchant, MerchantType, Order, Product } from '../types';
 import { downloadArabicCsv, getOrderCreatedDate } from '../utils/exportUtils';
-import { formatEGP } from '../utils/pricing';
+import { formatEGPExact } from '../utils/pricing';
 import {
   buildMerchantSettlementWhatsAppMessage,
   buildWhatsAppUrl,
@@ -46,6 +46,7 @@ const TYPE_LABEL: Record<MerchantType, string> = {
   shop: 'تاجر / متجر',
   restaurant: 'مطعم',
   cafe: 'كافيه',
+  pharmacy: 'صيدلية',
 };
 
 export function MerchantSettlementsSection({
@@ -57,7 +58,7 @@ export function MerchantSettlementsSection({
   const [statusScope, setStatusScope] = useState<'active' | 'delivered'>('active');
   const [typeFilter, setTypeFilter] = useState<'all' | MerchantType>('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [defaultCommissionPct, setDefaultCommissionPct] = useState<number>(10);
+  const [defaultCommissionPct, setDefaultCommissionPct] = useState<number>(5);
   const [customCommissionMap, setCustomCommissionMap] = useState<Record<string, number>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -197,9 +198,9 @@ export function MerchantSettlementsSection({
             ? customCommissionMap[row.merchantId]
             : defaultCommissionPct;
         const safePct = Math.max(0, Math.min(50, pct));
-        const grossBaseSales = Math.round(row.grossBaseSales);
-        const commissionAmount = Math.round((grossBaseSales * safePct) / 100);
-        const netPayout = Math.max(0, grossBaseSales - commissionAmount);
+        const grossBaseSales = Math.round(row.grossBaseSales * 100) / 100;
+        const commissionAmount = Math.round(grossBaseSales * (safePct / 100) * 100) / 100;
+        const netPayout = Math.max(0, Math.round((grossBaseSales - commissionAmount) * 100) / 100);
 
         return {
           merchantId: row.merchantId,
@@ -427,19 +428,19 @@ export function MerchantSettlementsSection({
         <div className="p-4">
           <div className="text-[11px] text-slate-500">إجمالي مبيعات الشركاء ({periodLabel})</div>
           <div className="font-mono-nums text-lg font-extrabold text-[#13202C] tabular-nums mt-1">
-            {formatEGP(totals.grossBaseSales)}
+            {formatEGPExact(totals.grossBaseSales)}
           </div>
         </div>
         <div className="p-4">
           <div className="text-[11px] text-slate-500">إجمالي عمولة منصة سند</div>
           <div className="font-mono-nums text-lg font-extrabold text-[#C86D24] tabular-nums mt-1">
-            {formatEGP(totals.commissionAmount)}
+            {formatEGPExact(totals.commissionAmount)}
           </div>
         </div>
         <div className="p-4">
           <div className="text-[11px] text-slate-500">صافي المستحق تحويله للشركاء</div>
           <div className="font-mono-nums text-lg font-extrabold text-emerald-700 tabular-nums mt-1">
-            {formatEGP(totals.netPayout)}
+            {formatEGPExact(totals.netPayout)}
           </div>
         </div>
         <div className="p-4">
@@ -521,7 +522,7 @@ export function MerchantSettlementsSection({
                       <span className="text-slate-600">{row.unitsSold} وحدة</span>
                     </td>
                     <td className="py-3 px-3 font-mono-nums font-bold text-[#13202C] tabular-nums whitespace-nowrap">
-                      {formatEGP(row.grossBaseSales)}
+                      {formatEGPExact(row.grossBaseSales)}
                     </td>
                     <td className="py-3 px-3">
                       <input
@@ -543,10 +544,10 @@ export function MerchantSettlementsSection({
                       />
                     </td>
                     <td className="py-3 px-3 font-mono-nums font-semibold text-[#C86D24] tabular-nums whitespace-nowrap">
-                      {formatEGP(row.commissionAmount)}
+                      {formatEGPExact(row.commissionAmount)}
                     </td>
                     <td className="py-3 px-3 font-mono-nums font-extrabold text-emerald-700 tabular-nums whitespace-nowrap">
-                      {formatEGP(row.netPayout)}
+                      {formatEGPExact(row.netPayout)}
                     </td>
                     <td className="py-3 px-4 text-left print:hidden">
                       <div className="inline-flex items-center gap-1.5">

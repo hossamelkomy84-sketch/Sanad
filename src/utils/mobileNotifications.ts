@@ -1,18 +1,26 @@
 import {
+  ApartmentBookingStatus,
   CLINIC_VISIT_TYPE_LABELS,
+  CarIntercityRequest,
+  CleaningStatus,
   ClinicBooking,
+  CraftsmanRequest,
   EMPLOYEE_VERIFICATION_META,
   EmployeeVerification,
   EmployeeVerificationStatus,
+  ErrandDelivery,
   GAMEYA_STATUS_META,
   GameyaStatus,
   GameyaSubscription,
+  HomeCareStatus,
+  LaundryStatus,
   Merchant,
   MerchantOrder,
   Order,
   ORDER_STATUS_META,
   OrderStatus,
   PromotionNotification,
+  RoadsideRequest,
   SupportThread,
   formatProximityDistanceAr,
   WaterTankerRequest,
@@ -20,6 +28,18 @@ import {
 import { isNotificationCategoryEnabled } from './appExperience';
 import { computeInstallment3Split } from './creditLimit';
 import { isNativePlatform } from './nativeAndroid';
+import {
+  resolveApartmentJourney,
+  resolveCarIntercityJourney,
+  resolveCleaningJourney,
+  resolveCraftsmanJourney,
+  resolveErrandJourney,
+  resolveHomeCareJourney,
+  resolveLaundryJourney,
+  resolveOrderJourney,
+  resolveRoadsideJourney,
+  resolveWaterTankerJourney,
+} from './serviceProgressMap';
 
 export type MobileNotificationPermission = NotificationPermission | 'unsupported';
 
@@ -672,7 +692,19 @@ const ORDER_STATUS_PUSH_MESSAGES: Record<OrderStatus, (orderNum: string) => { ti
  * Displays a native OS / PWA push notification when a customer's order status changes.
  */
 export async function showOrderStatusNotification(
-  order: Pick<Order, 'id' | 'orderNumber' | 'status'>
+  order: Pick<Order, 'id' | 'orderNumber' | 'status'> &
+    Partial<
+      Pick<
+        Order,
+        | 'deliveryStage'
+        | 'restaurantPrepStatus'
+        | 'restaurantPrepMinutes'
+        | 'restaurantPrepReadyAtMs'
+        | 'assignedCourierId'
+        | 'assignedCourierName'
+        | 'items'
+      >
+    >
 ): Promise<boolean> {
   if (typeof window === 'undefined' || !('Notification' in window)) {
     return false;
@@ -684,13 +716,28 @@ export async function showOrderStatusNotification(
     return false;
   }
 
+  const journey = resolveOrderJourney(order);
   const copyBuilder = ORDER_STATUS_PUSH_MESSAGES[order.status];
-  const { title, body } = copyBuilder
+  const fallbackCopy = copyBuilder
     ? copyBuilder(order.orderNumber)
     : {
         title: `سند · تحديث حالة الطلب ${order.orderNumber}`,
         body: `أصبحت حالة طلبك الآن: ${ORDER_STATUS_META[order.status]?.label ?? order.status}`,
       };
+
+  const title = journey.isCancelled
+    ? fallbackCopy.title
+    : `${journey.serviceNameAr} · #${order.orderNumber} — ${journey.steps[journey.currentIndex]?.shortLabel || ''}`;
+
+  const detailLine = journey.currentSubtitle
+    ? `${journey.currentTitle} (${journey.currentSubtitle})`
+    : journey.currentTitle || fallbackCopy.body;
+
+  const body = journey.isCancelled
+    ? fallbackCopy.body
+    : `${detailLine}\n${journey.progressLineAr}`;
+
+  const stageKey = `${order.status}-${order.deliveryStage || ''}-${order.restaurantPrepStatus || ''}`;
 
   const options: ExtendedNotificationOptions = {
     body,
@@ -698,7 +745,7 @@ export async function showOrderStatusNotification(
     badge: '/pwa-192x192-v2.png',
     dir: 'rtl',
     lang: 'ar',
-    tag: `sanad-order-${order.id}-${order.status}`,
+    tag: `sanad-order-${order.id}-${stageKey}`,
     renotify: true,
     vibrate: [180, 70, 180],
     data: {
@@ -1415,6 +1462,40 @@ export async function showNewOrderSupervisorNotification(
   return dispatchBrowserNotification(title, options, '#/supervisor');
 }
 
+export async function showRestaurantNoResponseSupervisorNotification(
+  order: Pick<Order, 'id' | 'orderNumber' | 'customerName'>,
+  restaurantNames: string[],
+  elapsedMinutes: number,
+  reasonLabelAr: string
+): Promise<boolean> {
+  if (typeof window === 'undefined' || !('Notification' in window)) {
+    return false;
+  }
+  if (Notification.permission !== 'granted') {
+    return false;
+  }
+  const shopLabel = restaurantNames.length > 0 ? restaurantNames.join('، ') : 'المطعم';
+  const minsLabel = elapsedMinutes >= 1 ? `${elapsedMinutes} دقيقة` : 'أكثر من 3 دقائق';
+  const title = `🚨 تنبيه عاجل للمشرفين: ${shopLabel} لم يستلم الطلب #${order.orderNumber}`;
+  const body = `${reasonLabelAr} (منذ ${minsLabel}) — العميل: ${order.customerName}. يرجى التواصل مع صاحب المطعم فوراً لمعرفة سبب عدم استلام الأوردر.`;
+  const options: ExtendedNotificationOptions = {
+    body,
+    icon: '/pwa-192x192-v2.png',
+    badge: '/pwa-192x192-v2.png',
+    dir: 'rtl',
+    lang: 'ar',
+    tag: `sanad-supervisor-rest-noresp-${order.id}`,
+    renotify: true,
+    requireInteraction: true,
+    vibrate: [300, 100, 300, 100, 300],
+    data: {
+      notificationType: 'supervisor_restaurant_no_response',
+      url: '/#/supervisor',
+    },
+  };
+  return dispatchBrowserNotification(title, options, '#/supervisor');
+}
+
 export async function showNewMerchantRequestNotification(
   merchant: Pick<Merchant, 'id' | 'shopName' | 'ownerName' | 'merchantType'>
 ): Promise<boolean> {
@@ -1886,13 +1967,21 @@ export async function showWaterTankerCustomerReadyNotification(
   if (Notification.permission !== 'granted') return false;
   if (!isNotificationCategoryEnabled('orders')) return false;
 
-  const isOnTheWay = req.status === 'on_the_way';
-  const title = isOnTheWay
-    ? `سند عربيات مياه · العربية في الطريق إليك الآن (#${req.requestNumber})`
-    : `سند عربيات مياه · العربية جاهزة للوصول إليك (#${req.requestNumber})`;
-  const driverText = req.assignedDriverName ? `السائق: ${req.assignedDriverName}` : 'تم تأكيد السائق';
-  const plateText = req.assignedTruckPlate ? ` (${req.assignedTruckPlate})` : '';
-  const body = `عربية مياه ${req.capacityTons} طن جاهزة للتوصيل · ${driverText}${plateText} · التكلفة النهائية: ${req.finalPriceEgp.toLocaleString('ar-EG')} ج.م.`;
+  const journey = resolveWaterTankerJourney(req);
+  const stepShort = journey.steps[journey.currentIndex]?.shortLabel || '';
+  const title = journey.isCancelled
+    ? `سند عربيات مياه · تحديث طلبك (#${req.requestNumber})`
+    : `سند عربيات مياه · ${stepShort} (#${req.requestNumber})`;
+
+  const detailParts: string[] = [journey.currentTitle];
+  if (req.assignedDriverName) {
+    const plateText = req.assignedTruckPlate ? ` (${req.assignedTruckPlate})` : '';
+    detailParts.push(`السائق: ${req.assignedDriverName}${plateText}`);
+  }
+  if (req.finalPriceEgp > 0) {
+    detailParts.push(`التكلفة: ${req.finalPriceEgp.toLocaleString('ar-EG')} ج.م`);
+  }
+  const body = `${detailParts.join(' · ')}\n${journey.progressLineAr}`;
 
   const options: ExtendedNotificationOptions = {
     body,
@@ -2341,15 +2430,26 @@ export async function showApartmentBookingStatusNotification(booking: {
   id: string;
   bookingNumber: string;
   apartmentTitle: string;
+  status?: ApartmentBookingStatus;
   statusLabel: string;
   supervisorNote?: string;
 }): Promise<boolean> {
   if (typeof window === 'undefined' || !('Notification' in window)) return false;
   if (Notification.permission !== 'granted') return false;
 
+  const journey = booking.status
+    ? resolveApartmentJourney({
+        bookingNumber: booking.bookingNumber,
+        apartmentTitle: booking.apartmentTitle,
+        status: booking.status,
+        supervisorNote: booking.supervisorNote,
+      })
+    : null;
+
   const title = `سند شقق · تحديث طلب حجزك (#${booking.bookingNumber})`;
   const notePart = booking.supervisorNote ? ` — ${booking.supervisorNote}` : '';
-  const body = `«${booking.apartmentTitle}»: ${booking.statusLabel}${notePart}`;
+  const progressSuffix = journey ? `\n${journey.progressLineAr}` : '';
+  const body = `«${booking.apartmentTitle}»: ${booking.statusLabel}${notePart}${progressSuffix}`;
 
   const options: ExtendedNotificationOptions = {
     body,
@@ -2357,7 +2457,7 @@ export async function showApartmentBookingStatusNotification(booking: {
     badge: '/pwa-192x192-v2.png',
     dir: 'rtl',
     lang: 'ar',
-    tag: `sanad-apt-booking-status-${booking.id}-${booking.statusLabel}`,
+    tag: `sanad-apt-booking-status-${booking.id}-${booking.status || booking.statusLabel}`,
     renotify: true,
     vibrate: [180, 70, 180],
     data: {
@@ -2400,15 +2500,25 @@ export async function showNewHomeCareRequestNotification(req: {
 export async function showHomeCareStatusNotification(req: {
   id: string;
   requestNumber: string;
+  status?: HomeCareStatus;
   statusLabel: string;
   assignedNurseName?: string;
 }): Promise<boolean> {
   if (typeof window === 'undefined' || !('Notification' in window)) return false;
   if (Notification.permission !== 'granted') return false;
 
+  const journey = req.status
+    ? resolveHomeCareJourney({
+        requestNumber: req.requestNumber,
+        status: req.status,
+        assignedNurseName: req.assignedNurseName,
+      })
+    : null;
+
   const title = `سند العلاج المنزلي · تحديث طلبك (#${req.requestNumber})`;
   const nursePart = req.assignedNurseName ? ` — الممرض/ة: ${req.assignedNurseName}` : '';
-  const body = `${req.statusLabel}${nursePart}`;
+  const progressSuffix = journey ? `\n${journey.progressLineAr}` : '';
+  const body = `${req.statusLabel}${nursePart}${progressSuffix}`;
 
   const options: ExtendedNotificationOptions = {
     body,
@@ -2416,7 +2526,7 @@ export async function showHomeCareStatusNotification(req: {
     badge: '/pwa-192x192-v2.png',
     dir: 'rtl',
     lang: 'ar',
-    tag: `sanad-homecare-status-${req.id}-${req.statusLabel}`,
+    tag: `sanad-homecare-status-${req.id}-${req.status || req.statusLabel}`,
     renotify: true,
     vibrate: [180, 70, 180],
     data: { notificationType: 'home_care_status', url: '/#/sanad-home-care' },
@@ -2454,16 +2564,26 @@ export async function showNewCleaningRequestNotification(req: {
 export async function showCleaningStatusNotification(req: {
   id: string;
   requestNumber: string;
+  status?: CleaningStatus;
   statusLabel: string;
   hasPhotos?: boolean;
 }): Promise<boolean> {
   if (typeof window === 'undefined' || !('Notification' in window)) return false;
   if (Notification.permission !== 'granted') return false;
 
+  const journey = req.status
+    ? resolveCleaningJourney({
+        requestNumber: req.requestNumber,
+        status: req.status,
+        completionPhotoUrls: req.hasPhotos ? ['photo'] : [],
+      })
+    : null;
+
   const title = `سند تنظيف منازل · تحديث حجزك (#${req.requestNumber})`;
-  const body = req.hasPhotos
+  const baseBody = req.hasPhotos
     ? `${req.statusLabel} — تم رفع صور توثيق الجاهزية بعد التنظيف، اضغط للمعاينة والتقييم.`
     : req.statusLabel;
+  const body = journey ? `${baseBody}\n${journey.progressLineAr}` : baseBody;
 
   const options: ExtendedNotificationOptions = {
     body,
@@ -2471,7 +2591,7 @@ export async function showCleaningStatusNotification(req: {
     badge: '/pwa-192x192-v2.png',
     dir: 'rtl',
     lang: 'ar',
-    tag: `sanad-cleaning-status-${req.id}-${req.statusLabel}`,
+    tag: `sanad-cleaning-status-${req.id}-${req.status || req.statusLabel}`,
     renotify: true,
     vibrate: [180, 70, 180],
     data: { notificationType: 'cleaning_status', url: '/#/sanad-cleaning' },
@@ -2517,20 +2637,29 @@ export async function showLaundryStatusNotification(req: {
   if (typeof window === 'undefined' || !('Notification' in window)) return false;
   if (Notification.permission !== 'granted') return false;
 
+  const journey = resolveLaundryJourney({
+    requestNumber: req.requestNumber,
+    status: req.status as LaundryStatus,
+    pickupCourierName: req.status === 'pickup_dispatched' ? req.courierName : undefined,
+    returnCourierName: req.status === 'return_dispatched' ? req.courierName : undefined,
+  });
+
   const isFinished = req.status === 'ready_for_return';
   const isReturning = req.status === 'return_dispatched';
   const title = isFinished
     ? `سند دراي كلين وسجاد · طلبك تم وانتهى ✓ (#${req.requestNumber})`
     : `سند دراي كلين وسجاد · تحديث طلبك (#${req.requestNumber})`;
 
-  let body = req.statusLabel;
+  let baseBody = req.statusLabel;
   if (isFinished) {
-    body = 'طلبك تم وانتهى من الغسيل والتغليف بالكامل، وجارٍ تجهيز الدليفري لإرجاعه إليك الآن.';
+    baseBody = 'طلبك تم وانتهى من الغسيل والتغليف بالكامل، وجارٍ تجهيز الدليفري لإرجاعه إليك الآن.';
   } else if (isReturning && req.courierName) {
-    body = `الدليفري (${req.courierName}) في طريقه إليك الآن لإرجاع طلبك بعد انتهاء الغسيل.`;
+    baseBody = `الدليفري (${req.courierName}) في طريقه إليك الآن لإرجاع طلبك بعد انتهاء الغسيل.`;
   } else if (req.status === 'pickup_dispatched' && req.courierName) {
-    body = `تم إرسال الدليفري (${req.courierName}) لاستلام السجاد والملابس من عنوانك.`;
+    baseBody = `تم إرسال الدليفري (${req.courierName}) لاستلام السجاد والملابس من عنوانك.`;
   }
+
+  const body = `${baseBody}\n${journey.progressLineAr}`;
 
   const options: ExtendedNotificationOptions = {
     body,
@@ -2544,6 +2673,123 @@ export async function showLaundryStatusNotification(req: {
     data: { notificationType: 'laundry_status', url: '/#/sanad-laundry' },
   };
   return dispatchBrowserNotification(title, options, '#/sanad-laundry');
+}
+
+export async function showErrandCustomerStatusNotification(
+  errand: Pick<
+    ErrandDelivery,
+    'id' | 'errandNumber' | 'status' | 'assignedCourierName' | 'finalCustomerFee'
+  >
+): Promise<boolean> {
+  if (typeof window === 'undefined' || !('Notification' in window)) return false;
+  if (Notification.permission !== 'granted') return false;
+  if (!isNotificationCategoryEnabled('orders')) return false;
+
+  const journey = resolveErrandJourney(errand);
+  const stepShort = journey.steps[journey.currentIndex]?.shortLabel || '';
+  const title = `سند وصلي طلب · ${stepShort} (#${errand.errandNumber})`;
+  const subtitle = journey.currentSubtitle ? ` · ${journey.currentSubtitle}` : '';
+  const body = `${journey.currentTitle}${subtitle}\n${journey.progressLineAr}`;
+
+  const options: ExtendedNotificationOptions = {
+    body,
+    icon: '/pwa-192x192-v2.png',
+    badge: '/pwa-192x192-v2.png',
+    dir: 'rtl',
+    lang: 'ar',
+    tag: `sanad-errand-cust-${errand.id}-${errand.status}`,
+    renotify: true,
+    vibrate: [180, 70, 180],
+    data: { notificationType: 'errand_customer_status', url: '/#/sanad-delivery' },
+  };
+  return dispatchBrowserNotification(title, options, '#/sanad-delivery');
+}
+
+export async function showCarIntercityCustomerStatusNotification(
+  req: Pick<
+    CarIntercityRequest,
+    'id' | 'requestNumber' | 'status' | 'liveTripStage' | 'destinationGovernorate' | 'assignedDriverName'
+  >
+): Promise<boolean> {
+  if (typeof window === 'undefined' || !('Notification' in window)) return false;
+  if (Notification.permission !== 'granted') return false;
+  if (!isNotificationCategoryEnabled('orders')) return false;
+
+  const journey = resolveCarIntercityJourney(req);
+  const stepShort = journey.steps[journey.currentIndex]?.shortLabel || '';
+  const title = `سند كار محافظات · ${stepShort} (${req.destinationGovernorate})`;
+  const subtitle = journey.currentSubtitle ? ` · ${journey.currentSubtitle}` : '';
+  const body = `${journey.currentTitle}${subtitle}\n${journey.progressLineAr}`;
+
+  const options: ExtendedNotificationOptions = {
+    body,
+    icon: '/pwa-192x192-v2.png',
+    badge: '/pwa-192x192-v2.png',
+    dir: 'rtl',
+    lang: 'ar',
+    tag: `sanad-car-intercity-cust-${req.id}-${req.status}-${req.liveTripStage || ''}`,
+    renotify: true,
+    vibrate: [180, 70, 180],
+    data: { notificationType: 'car_intercity_customer_status', url: '/#/sanad-car' },
+  };
+  return dispatchBrowserNotification(title, options, '#/sanad-car');
+}
+
+export async function showRoadsideCustomerStatusNotification(
+  req: Pick<
+    RoadsideRequest,
+    'id' | 'requestNumber' | 'status' | 'corridorLabel' | 'assignedProviderName'
+  >
+): Promise<boolean> {
+  if (typeof window === 'undefined' || !('Notification' in window)) return false;
+  if (Notification.permission !== 'granted') return false;
+  if (!isNotificationCategoryEnabled('orders')) return false;
+
+  const journey = resolveRoadsideJourney(req);
+  const stepShort = journey.steps[journey.currentIndex]?.shortLabel || '';
+  const title = `سند إنقاذ طريق · ${stepShort} (#${req.requestNumber})`;
+  const subtitle = journey.currentSubtitle ? ` · ${journey.currentSubtitle}` : '';
+  const body = `${journey.currentTitle}${subtitle}\n${journey.progressLineAr}`;
+
+  const options: ExtendedNotificationOptions = {
+    body,
+    icon: '/pwa-192x192-v2.png',
+    badge: '/pwa-192x192-v2.png',
+    dir: 'rtl',
+    lang: 'ar',
+    tag: `sanad-roadside-cust-${req.id}-${req.status}`,
+    renotify: true,
+    vibrate: [220, 80, 220],
+    data: { notificationType: 'roadside_customer_status', url: '/#/sanad-roadside' },
+  };
+  return dispatchBrowserNotification(title, options, '#/sanad-roadside');
+}
+
+export async function showCraftsmanCustomerStatusNotification(
+  req: Pick<CraftsmanRequest, 'id' | 'requestNumber' | 'status' | 'assignedCraftsmanName'>
+): Promise<boolean> {
+  if (typeof window === 'undefined' || !('Notification' in window)) return false;
+  if (Notification.permission !== 'granted') return false;
+  if (!isNotificationCategoryEnabled('orders')) return false;
+
+  const journey = resolveCraftsmanJourney(req);
+  const stepShort = journey.steps[journey.currentIndex]?.shortLabel || '';
+  const title = `سند صنايعي · ${stepShort} (#${req.requestNumber})`;
+  const subtitle = journey.currentSubtitle ? ` · ${journey.currentSubtitle}` : '';
+  const body = `${journey.currentTitle}${subtitle}\n${journey.progressLineAr}`;
+
+  const options: ExtendedNotificationOptions = {
+    body,
+    icon: '/pwa-192x192-v2.png',
+    badge: '/pwa-192x192-v2.png',
+    dir: 'rtl',
+    lang: 'ar',
+    tag: `sanad-craftsman-cust-${req.id}-${req.status}`,
+    renotify: true,
+    vibrate: [180, 70, 180],
+    data: { notificationType: 'craftsman_customer_status', url: '/#/sanad-craftsman' },
+  };
+  return dispatchBrowserNotification(title, options, '#/sanad-craftsman');
 }
 
 

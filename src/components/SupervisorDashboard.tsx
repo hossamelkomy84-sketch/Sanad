@@ -142,6 +142,8 @@ import {
   calculateMerchantAppProfit,
   calculateMonthlyAmount,
   formatEGP,
+  formatEGPExact,
+  isDirectMenuPriceCategory,
   MERCHANT_APP_PROFIT_PERCENT,
 } from '../utils/pricing';
 import { sendSanadNotification } from '../utils/sanadNotifications';
@@ -151,13 +153,16 @@ import {
 } from '../utils/creditLimit';
 import { buildPickupMerchantsList, getOrderPickupGroups } from '../utils/orderPickupSources';
 import {
+  buildRestaurantFollowUpWhatsAppMessage,
   formatCountdownMmSs,
   formatMinutesAr,
   getCourierAcceptanceStatus,
   getOrderSlaStatus,
+  getRestaurantNoResponseStatus,
   pickNextAvailableCourier,
   rankCouriersForOrder,
 } from '../utils/deliverySla';
+import { playAdminAlertChime } from '../utils/mobileNotifications';
 import {
   buildCourierAssignmentWhatsAppMessage,
   buildOrderStatusWhatsAppMessage,
@@ -1435,9 +1440,10 @@ export function SupervisorDashboard({
               ? p.merchantOriginalPrice
               : p.basePrice;
           const calc = calculateMerchantAppProfit(origPrice, MERCHANT_APP_PROFIT_PERCENT);
+          const isDirectMenu = isDirectMenuPriceCategory(p.category);
 
           batch.update(doc(db, 'products', p.id), {
-            basePrice: calc.markedUpBasePrice,
+            basePrice: isDirectMenu ? calc.originalPrice : calc.markedUpBasePrice,
             merchantOriginalPrice: calc.originalPrice,
             appProfitPercent: calc.appProfitPercent,
             appProfitAmount: calc.appProfitAmount,
@@ -1449,7 +1455,9 @@ export function SupervisorDashboard({
           if (isSiteOwner) {
             batch.set(doc(db, 'productCosts', p.id), {
               productId: p.id,
-              costPrice: calc.originalPrice,
+              costPrice: isDirectMenu
+                ? Math.round((calc.originalPrice - calc.appProfitAmount) * 100) / 100
+                : calc.originalPrice,
               updatedAt: serverTimestamp(),
             });
           }
@@ -1481,10 +1489,11 @@ export function SupervisorDashboard({
           ? product.merchantOriginalPrice
           : product.basePrice;
       const calc = calculateMerchantAppProfit(origPrice, MERCHANT_APP_PROFIT_PERCENT);
+      const isDirectMenu = isDirectMenuPriceCategory(product.category);
 
       const batch = writeBatch(db);
       batch.update(doc(db, 'products', product.id), {
-        basePrice: calc.markedUpBasePrice,
+        basePrice: isDirectMenu ? calc.originalPrice : calc.markedUpBasePrice,
         merchantOriginalPrice: calc.originalPrice,
         appProfitPercent: calc.appProfitPercent,
         appProfitAmount: calc.appProfitAmount,
@@ -1496,7 +1505,9 @@ export function SupervisorDashboard({
       if (isSiteOwner) {
         batch.set(doc(db, 'productCosts', product.id), {
           productId: product.id,
-          costPrice: calc.originalPrice,
+          costPrice: isDirectMenu
+            ? Math.round((calc.originalPrice - calc.appProfitAmount) * 100) / 100
+            : calc.originalPrice,
           updatedAt: serverTimestamp(),
         });
       }
@@ -1718,17 +1729,39 @@ export function SupervisorDashboard({
       }
       const chosen = couriers.find((c) => c.id === courierId);
       if (!chosen) return false;
+
+      // If this delivery driver registered themselves and is still pending/inactive, activate them automatically
+      if (!chosen.active || chosen.status === 'pending') {
+        try {
+          await updateDoc(doc(db, 'couriers', chosen.id), {
+            status: 'approved',
+            active: true,
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Non-blocking if current supervisor role lacks courier-activation scope
+        }
+      }
+
       const pickupMerchants = buildPickupMerchantsList(order, merchants);
       const nextStatus =
         order.status === 'pending' || order.status === 'confirmed'
           ? 'preparing'
           : order.status;
+      const nextDeliveryStage =
+        order.status === 'out_for_delivery'
+          ? 'on_the_way_to_customer'
+          : order.status === 'delivered'
+            ? 'delivered'
+            : 'courier_dispatched_to_restaurant';
+
       await updateDoc(doc(db, 'orders', order.id), {
         assignedCourierId: chosen.id,
         assignedCourierName: chosen.name,
         assignedCourierPhone: chosen.phone,
         pickupMerchants,
         status: nextStatus,
+        deliveryStage: nextDeliveryStage,
         courierNotifiedAt: serverTimestamp(),
         courierSeen: false,
         updatedAt: serverTimestamp(),
@@ -1736,6 +1769,37 @@ export function SupervisorDashboard({
       if (nextStatus !== order.status) {
         void syncMerchantOrdersStatus(order.id, order.items, nextStatus);
       }
+
+      const shopSummary =
+        pickupMerchants.length > 0 ? pickupMerchants.join('، ') : 'مطعم / متجر سند';
+
+      // Instant in-app notification to the assigned delivery courier
+      if (chosen.submittedByUid) {
+        void sendSanadNotification({
+          recipientUid: chosen.submittedByUid,
+          senderUid: userUid,
+          category: 'system',
+          title: `مطلوب استلام أوردر #${order.orderNumber} من ${shopSummary}`,
+          body: `يرجى التوجه فوراً إلى ${shopSummary} لاستلام الأوردر وتوصيله للعميل ${order.customerName} (${order.detailedAddress}).`,
+          targetPage: 'courier',
+          targetTab: 'deliveries',
+          refId: order.id,
+        });
+      }
+
+      // Instant dynamic step notification to the customer
+      if (order.customerId) {
+        void sendSanadNotification({
+          recipientUid: order.customerId,
+          senderUid: userUid,
+          category: 'system',
+          title: `جاري إرسال المندوب ${chosen.name} للمطعم — طلب #${order.orderNumber}`,
+          body: `تم ربط المندوب ${chosen.name} (${chosen.phone}) لاستلام طلبك من ${shopSummary} وتوصيله إليك بأسرع وقت.`,
+          targetPage: 'track',
+          refId: order.id,
+        });
+      }
+
       return true;
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `orders/${order.id}`);
@@ -1827,12 +1891,105 @@ export function SupervisorDashboard({
     return result;
   }, [orders]);
 
-  // Live clock for SLA overdue radar & 90-second courier acceptance countdown
+  // Live clock for SLA overdue radar, restaurant prep countdowns & 90-second courier acceptance countdown
   useEffect(() => {
     const intervalMs = activeTab === 'orders' ? 1000 : 15000;
     const id = window.setInterval(() => setNowMs(Date.now()), intervalMs);
     return () => window.clearInterval(id);
   }, [activeTab]);
+
+  // Automatic detector: if a restaurant's prep countdown expired (even if restaurant closed their screen),
+  // automatically flip the order to ready_for_pickup / ready_at_restaurant so supervisors can dispatch immediately.
+  const autoReadyOrderIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!canStoreOps) return;
+    for (const ord of orders) {
+      if (
+        ord.restaurantPrepStatus === 'preparing' &&
+        typeof ord.restaurantPrepReadyAtMs === 'number' &&
+        ord.restaurantPrepReadyAtMs > 0 &&
+        nowMs >= ord.restaurantPrepReadyAtMs &&
+        ord.status !== 'cancelled' &&
+        ord.status !== 'delivered' &&
+        ord.status !== 'out_for_delivery' &&
+        !autoReadyOrderIdsRef.current.has(ord.id)
+      ) {
+        autoReadyOrderIdsRef.current.add(ord.id);
+        void updateDoc(doc(db, 'orders', ord.id), {
+          restaurantPrepStatus: 'ready_for_pickup',
+          restaurantReadyNotified: true,
+          deliveryStage: ord.assignedCourierId ? 'courier_dispatched_to_restaurant' : 'ready_at_restaurant',
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+    }
+  }, [orders, nowMs, canStoreOps]);
+
+  const restaurantReadyUnassignedOrders = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          o.status !== 'cancelled' &&
+          o.status !== 'delivered' &&
+          o.status !== 'out_for_delivery' &&
+          !o.assignedCourierId &&
+          (o.restaurantPrepStatus === 'ready_for_pickup' ||
+            o.deliveryStage === 'ready_at_restaurant' ||
+            (o.restaurantPrepStatus === 'preparing' &&
+              typeof o.restaurantPrepReadyAtMs === 'number' &&
+              nowMs >= o.restaurantPrepReadyAtMs))
+      ),
+    [orders, nowMs]
+  );
+
+  // Detect restaurant/cafe orders where the restaurant hasn't accepted or set prep time yet
+  const overdueRestaurantNoResponseOrders = useMemo(() => {
+    const list: Array<{ order: Order; info: ReturnType<typeof getRestaurantNoResponseStatus> }> = [];
+    for (const o of orders) {
+      const info = getRestaurantNoResponseStatus(o, nowMs, merchants);
+      if (info.isOverdue) {
+        list.push({ order: o, info });
+      }
+    }
+    list.sort((a, b) => b.info.elapsedSeconds - a.info.elapsedSeconds);
+    return list;
+  }, [orders, nowMs, merchants]);
+
+  const chimedNoResponseOrderIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!canStoreOps || overdueRestaurantNoResponseOrders.length === 0) return;
+    let shouldChime = false;
+    for (const entry of overdueRestaurantNoResponseOrders) {
+      if (!chimedNoResponseOrderIdsRef.current.has(entry.order.id)) {
+        chimedNoResponseOrderIdsRef.current.add(entry.order.id);
+        shouldChime = true;
+      }
+    }
+    if (shouldChime) {
+      playAdminAlertChime();
+    }
+  }, [overdueRestaurantNoResponseOrders, canStoreOps]);
+
+  const resolveRestaurantContactsForOrder = (ord: Order) => {
+    const byKey = new Map<string, { id: string; name: string; phone: string }>();
+    for (const it of ord.items) {
+      const mId = it.merchantId?.trim() || '';
+      const shopName = it.merchantShopName?.trim() || '';
+      if (!mId && !shopName) continue;
+      const key = mId || shopName;
+      if (byKey.has(key)) continue;
+      const mDoc = mId
+        ? merchants.find((m) => m.id === mId)
+        : merchants.find((m) => m.shopName.trim() === shopName);
+      const rDoc =
+        (mId ? restaurants.find((r) => r.merchantId === mId || r.id === mId) : undefined) ||
+        (shopName ? restaurants.find((r) => r.name.trim() === shopName) : undefined);
+      const phone = (mDoc?.phone || '').trim();
+      const name = (mDoc?.shopName || rDoc?.name || shopName || 'المطعم').trim();
+      byKey.set(key, { id: key, name, phone });
+    }
+    return Array.from(byKey.values());
+  };
 
   const slaSummary = useMemo(() => {
     let overduePending = 0;
@@ -1848,6 +2005,7 @@ export function SupervisorDashboard({
       activeOrdersCount += 1;
       const sla = getOrderSlaStatus(o, nowMs);
       const ack = getCourierAcceptanceStatus(o, nowMs);
+      const restNoResp = getRestaurantNoResponseStatus(o, nowMs, merchants);
 
       if (sla.isOverdue) {
         urgentIds.add(o.id);
@@ -1862,6 +2020,10 @@ export function SupervisorDashboard({
         timedOutCourierCount += 1;
         urgentIds.add(o.id);
       }
+
+      if (restNoResp.isOverdue) {
+        urgentIds.add(o.id);
+      }
     }
 
     return {
@@ -1874,7 +2036,7 @@ export function SupervisorDashboard({
       urgentIds,
       totalUrgentCount: urgentIds.size,
     };
-  }, [orders, nowMs]);
+  }, [orders, nowMs, merchants]);
 
   const pendingTransferOrdersCount = useMemo(
     () =>
@@ -2395,6 +2557,7 @@ export function SupervisorDashboard({
                       ? 'المشرف العام'
                       : 'مشرف المتجر الإلكتروني'
                 }
+                isSiteOwner={isSiteOwner}
               />
             )}
 
@@ -3118,9 +3281,9 @@ export function SupervisorDashboard({
                       </td>
 
                       <td className="py-3 px-3 font-mono-nums text-[11px] text-slate-600 space-y-0.5">
-                        <div>استلام: {formatEGP(calculateFinalUnitPrice(previewBase, 'cod'))}</div>
-                        <div>مرتب: {formatEGP(calculateFinalUnitPrice(previewBase, 'salary'))}</div>
-                        <div>3 شهور: {formatEGP(calculateFinalUnitPrice(previewBase, 'installment3'))}</div>
+                        <div>استلام: {formatEGP(calculateFinalUnitPrice(previewBase, 'cod', p.category))}</div>
+                        <div>مرتب: {formatEGP(calculateFinalUnitPrice(previewBase, 'salary', p.category))}</div>
+                        <div>3 شهور: {formatEGP(calculateFinalUnitPrice(previewBase, 'installment3', p.category))}</div>
                       </td>
 
                       <td className="py-3 px-3">
@@ -3424,6 +3587,151 @@ export function SupervisorDashboard({
             ))}
           </div>
 
+          {/* Urgent Escalation Alert: Restaurant Has NOT Accepted or Set Prep Time */}
+          {overdueRestaurantNoResponseOrders.length > 0 && (
+            <div
+              role="alert"
+              className="bg-rose-50 border-2 border-rose-500 rounded-2xl p-4 space-y-3 shadow-sm"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-start gap-2.5 text-rose-950">
+                  <BellRing className="w-5 h-5 text-rose-600 animate-bounce shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-extrabold text-sm">
+                      تنبيه عاجل للمشرفين: {overdueRestaurantNoResponseOrders.length} أوردر لم يقبله
+                      المطعم أو لم يحدد ميعاد تحضيره!
+                    </div>
+                    <p className="text-xs text-rose-800 mt-0.5">
+                      يرجى التواصل مع صاحب المطعم فوراً بالاتصال أو الواتساب لمعرفة سبب عدم استلام
+                      الأوردر وتأكيد وقت التحضير.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                {overdueRestaurantNoResponseOrders.map(({ order: lateOrd, info }) => {
+                  const contacts = resolveRestaurantContactsForOrder(lateOrd);
+                  const primaryName =
+                    contacts[0]?.name || info.restaurantNames.join('، ') || 'المطعم';
+                  return (
+                    <div
+                      key={`noresp-${lateOrd.id}`}
+                      className="bg-white border border-rose-200 rounded-xl px-3.5 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 font-extrabold text-[#13202C]">
+                          <span className="font-mono-nums text-rose-700">#{lateOrd.orderNumber}</span>
+                          <span>· مطعم: {primaryName}</span>
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-100 text-rose-900 font-mono-nums text-[11px]">
+                            <Clock className="w-3 h-3" />
+                            <span>متأخر منذ {formatMinutesAr(info.elapsedMinutes)}</span>
+                          </span>
+                        </div>
+                        <div className="text-[11px] font-bold text-rose-700">
+                          {info.reasonLabelAr}
+                        </div>
+                        <div className="text-[11px] text-slate-600">
+                          العميل: <strong>{lateOrd.customerName}</strong>
+                          {lateOrd.phone ? ` (${lateOrd.phone})` : ''} · الإجمالي:{' '}
+                          <strong className="font-mono-nums">
+                            {formatEGPExact(lateOrd.finalTotal)}
+                          </strong>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {contacts.map((c) => {
+                          if (!c.phone) return null;
+                          const waText = buildRestaurantFollowUpWhatsAppMessage(
+                            lateOrd,
+                            c.name,
+                            info.elapsedMinutes,
+                            info.reasonLabelAr
+                          );
+                          return (
+                            <React.Fragment key={c.id}>
+                              <a
+                                href={`tel:${c.phone}`}
+                                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold transition-colors whitespace-nowrap"
+                              >
+                                <Phone className="w-3.5 h-3.5" />
+                                <span>اتصال بصاحب المطعم ({c.phone})</span>
+                              </a>
+                              <a
+                                href={buildWhatsAppUrl(c.phone, waText)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition-colors whitespace-nowrap"
+                              >
+                                <MessageCircle className="w-3.5 h-3.5" />
+                                <span>واتساب المطعم فوراً</span>
+                              </a>
+                            </React.Fragment>
+                          );
+                        })}
+                        {contacts.every((c) => !c.phone) && (
+                          <span className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-2.5 py-1.5 rounded-lg">
+                            لا يوجد رقم مسجل للمطعم — يرجى مراجعة بيانات المطعم
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Urgent Alert: Orders Ready at Restaurant Needing Courier Assignment */}
+          {restaurantReadyUnassignedOrders.length > 0 && (
+            <div className="bg-emerald-50 border-2 border-emerald-400 rounded-2xl p-4 space-y-3 shadow-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-emerald-950 font-extrabold text-sm">
+                  <BellRing className="w-5 h-5 text-emerald-600 animate-bounce shrink-0" />
+                  <span>
+                    تنبيه عاجل: {restaurantReadyUnassignedOrders.length} أوردر خلص من المطعم وجاهز الآن — يرجى ربط مندوب دليفري فوراً!
+                  </span>
+                </div>
+              </div>
+              <div className="space-y-2">
+                {restaurantReadyUnassignedOrders.map((readyOrd) => {
+                  const shopNames = Array.from(
+                    new Set(
+                      readyOrd.items
+                        .map((i) => i.merchantShopName)
+                        .filter((s): s is string => Boolean(s))
+                    )
+                  ).join('، ');
+                  return (
+                    <div
+                      key={`ready-${readyOrd.id}`}
+                      className="bg-white border border-emerald-200 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="font-extrabold text-[#13202C]">
+                          <span className="font-mono-nums text-[#C86D24]">{readyOrd.orderNumber}</span>
+                          {shopNames ? ` · مطعم: ${shopNames}` : ''}
+                        </div>
+                        <div className="text-[11px] text-slate-600">
+                          العميل: <strong>{readyOrd.customerName}</strong> · {readyOrd.detailedAddress}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openDispatchModal(readyOrd)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition-colors cursor-pointer shrink-0"
+                      >
+                        <Truck className="w-3.5 h-3.5" />
+                        <span>ربط مندوب دليفري الآن</span>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {filteredOrders.length === 0 ? (
             <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">
               {orderStatusFilter === 'overdue'
@@ -3438,11 +3746,12 @@ export function SupervisorDashboard({
                 const meta = ORDER_STATUS_META[order.status];
                 const sla = getOrderSlaStatus(order, nowMs);
                 const courierAck = getCourierAcceptanceStatus(order, nowMs);
+                const restNoResp = getRestaurantNoResponseStatus(order, nowMs, merchants);
                 const rankedCouriers = rankCouriersForOrder(couriers, orders, order);
                 const nextFallbackCourier = courierAck.isPendingAck
                   ? pickNextAvailableCourier(couriers, orders, order)
                   : null;
-                const isCardUrgent = sla.isOverdue || courierAck.isTimedOut;
+                const isCardUrgent = sla.isOverdue || courierAck.isTimedOut || restNoResp.isOverdue;
 
                 return (
                   <div
@@ -3482,6 +3791,22 @@ export function SupervisorDashboard({
                                   : sla.isWarning
                                     ? `يقترب من الحد · ${formatMinutesAr(sla.elapsedMinutes)}`
                                     : `منذ ${formatMinutesAr(sla.elapsedMinutes)}`}
+                              </span>
+                            </span>
+                          )}
+                          {restNoResp.needsRestaurantAction && (
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-extrabold border ${
+                                restNoResp.isOverdue
+                                  ? 'bg-rose-600 text-white border-rose-700 animate-pulse'
+                                  : 'bg-amber-50 text-amber-900 border-amber-300'
+                              }`}
+                            >
+                              <BellRing className="w-3 h-3 shrink-0" />
+                              <span>
+                                {restNoResp.isOverdue
+                                  ? `${restNoResp.reasonLabelAr} — تواصل مع المطعم فوراً!`
+                                  : `بانتظار قبول المطعم وتحديد وقت التحضير (${formatCountdownMmSs(restNoResp.remainingSeconds)})`}
                               </span>
                             </span>
                           )}
@@ -3827,11 +4152,12 @@ export function SupervisorDashboard({
                               onChange={(e) => void handleAssignCourier(order, e.target.value)}
                               className="bg-transparent font-bold text-[#13202C] focus:outline-none cursor-pointer"
                             >
-                              <option value="">غير مسند</option>
+                              <option value="">غير مسند ({rankedCouriers.length} دليفري متاح)</option>
                               {rankedCouriers.map(({ courier: c, activeOrderCount, zoneMatched }) => (
                                 <option key={c.id} value={c.id}>
                                   {zoneMatched ? '★ ' : ''}
                                   {c.name}
+                                  {!c.active ? ' [سيفعّل تلقائياً]' : ''}
                                   {c.zone ? ` (${c.zone})` : ''} —{' '}
                                   {activeOrderCount === 0
                                     ? 'متاح · 0 طلبات'
@@ -3868,20 +4194,23 @@ export function SupervisorDashboard({
                               const mDoc = merchants.find((m) => m.id === mId);
                               if (!mDoc?.phone) return null;
                               const mItems = order.items.filter((it) => it.merchantId === mId);
-                              const mCost = mItems.reduce(
-                                (sum, it) =>
-                                  sum +
-                                  (it.basePrice + (it.extrasBasePrice || 0)) * it.quantity,
-                                0
-                              );
+                              const mGross =
+                                Math.round(
+                                  mItems.reduce((sum, it) => sum + it.basePrice * it.quantity, 0) * 100
+                                ) / 100;
+                              const mCommission = Math.round(mGross * 0.05 * 100) / 100;
+                              const mNet = Math.max(0, Math.round((mGross - mCommission) * 100) / 100);
                               const msg = [
                                 `🔔 *تنبيه طلب جديد من سند — ${mDoc.shopName}*`,
                                 `🧾 *رقم الطلب:* ${order.orderNumber}`,
                                 `📦 *الأصناف المطلوبة:*`,
                                 ...mItems.map(
-                                  (it) => `• ${it.name} (${it.unitLabel || 'قطعة'}) × ${it.quantity}`
+                                  (it) =>
+                                    `• ${it.name} (${it.unitLabel || 'قطعة'}) × ${it.quantity} = ${formatEGPExact(Math.round(it.basePrice * it.quantity * 100) / 100)}`
                                 ),
-                                `💰 *التكلفة المستحقة لك:* ${formatEGP(Math.round(mCost * 100) / 100)}`,
+                                `🧾 *إجمالي الأصناف (سعر المنيو):* ${formatEGPExact(mGross)}`,
+                                `🏷️ *عمولة سند (5%):* - ${formatEGPExact(mCommission)}`,
+                                `💰 *صافي المستحق لك (95%):* ${formatEGPExact(mNet)}`,
                                 'يرجى التجهيز لتسليم المندوب.',
                               ].join('\n');
                               return (

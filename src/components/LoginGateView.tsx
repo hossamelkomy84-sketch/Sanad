@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import { sendEmailVerification, signOut } from 'firebase/auth';
-import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import {
   ArrowLeft,
   Building2,
@@ -9,6 +9,7 @@ import {
   CreditCard,
   Eye,
   Fingerprint,
+  LocateFixed,
   LogOut,
   Mail,
   MapPin,
@@ -26,10 +27,12 @@ import {
   getLastAuthHint,
   getStoredBiometricCredential,
   isBiometricSupported,
+  isUserProfileComplete,
   saveLastAuthHint,
   setBiometricSessionUnlocked,
   verifyFingerprintCredential,
 } from '../utils/biometricAuth';
+import { captureCurrentGpsLocation } from '../utils/appExperience';
 import {
   hasReceivedWelcomeNotification,
   saveWelcomeNotificationRecord,
@@ -92,8 +95,13 @@ export function LoginGateView({
   const [biometricSupported, setBiometricSupported] = useState(false);
   const [hasBiometricForUser, setHasBiometricForUser] = useState(false);
   const [verifyingEmail, setVerifyingEmail] = useState(false);
+  const [capturingGps, setCapturingGps] = useState(false);
+  const [gpsFeedback, setGpsFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
+    null
+  );
 
   const isAccountVerified = userEmailVerified || !!userPhone;
+  const hasCompleteProfile = isUserProfileComplete(userProfile);
 
   useEffect(() => {
     let active = true;
@@ -113,17 +121,46 @@ export function LoginGateView({
   useEffect(() => {
     const hint = getLastAuthHint();
     if (userProfile) {
-      setFullName(userProfile.fullName || '');
+      setFullName(userProfile.fullName || userDisplayName || hint.displayName || '');
       setCompanyName(userProfile.companyName || '');
-      setDetailedAddress(userProfile.detailedAddress || '');
+      setDetailedAddress(userProfile.detailedAddress || hint.detailedAddress || '');
       setPhone(userProfile.phone || userPhone || hint.phone || '');
       setEmail(userProfile.email || userEmail || hint.email || '');
     } else if (userUid) {
       setFullName(userDisplayName || hint.displayName || '');
+      setDetailedAddress((prev) => prev || hint.detailedAddress || '');
       setPhone(userPhone || hint.phone || '');
       setEmail(userEmail || hint.email || '');
     }
   }, [userProfile, userUid, userDisplayName, userEmail, userPhone]);
+
+  async function handleCaptureAddressGps() {
+    setCapturingGps(true);
+    setGpsFeedback(null);
+    try {
+      const res = await captureCurrentGpsLocation();
+      setDetailedAddress((prev) => {
+        const cleaned = prev
+          .replace(/📍 موقع GPS: https:\/\/maps\.google\.com\/\?q=[^\s]+/g, '')
+          .trim();
+        return (cleaned ? `${cleaned}\n${res.formattedSnippet}` : res.formattedSnippet).slice(
+          0,
+          400
+        );
+      });
+      setGpsFeedback({
+        type: 'success',
+        text: `تم تحديد موقعك الجغرافي بنجاح (~${res.accuracyMeters} م). أضف اسم الشارع أو الدور إذا أحببت ثم اضغط حفظ.`,
+      });
+    } catch (err) {
+      setGpsFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'تعذر تحديد الموقع الجغرافي حالياً، يمكنك كتابة العنوان يدوياً.',
+      });
+    } finally {
+      setCapturingGps(false);
+    }
+  }
 
   async function handleSwitchAccount() {
     setErrorMsg(null);
@@ -233,11 +270,11 @@ export function LoginGateView({
       return;
     }
     if (cleanAddress.length < 5 || cleanAddress.length > 400) {
-      setErrorMsg('يرجى إدخال العنوان بالتفصيل (5 أحرف على الأقل).');
+      setErrorMsg('يرجى إدخال العنوان بالتفصيل (5 أحرف على الأقل) حتى نستطيع التعرف على مكانك.');
       return;
     }
-    if (cleanPhone.length < 8 || cleanPhone.length > 25) {
-      setErrorMsg('يرجى إدخال رقم تليفون صحيح (8 أرقام على الأقل).');
+    if (cleanPhone.replace(/\D/g, '').length < 8 || cleanPhone.length > 25) {
+      setErrorMsg('يرجى إدخال رقم تليفون صحيح (8 أرقام على الأقل) للتواصل معك.');
       return;
     }
     if (cleanEmail.length < 5 || !cleanEmail.includes('@')) {
@@ -253,19 +290,31 @@ export function LoginGateView({
       const normalizedPhone = normalizePhoneNumber(cleanPhone);
       await claimUniquePhoneForUser(userUid, normalizedPhone, userProfile?.phone);
 
-      await setDoc(doc(db, 'users', userUid), {
-        uid: userUid,
-        fullName: cleanName,
-        companyName: cleanCompany,
-        detailedAddress: cleanAddress,
-        phone: normalizedPhone,
-        email: cleanEmail,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      if (userProfile) {
+        await updateDoc(doc(db, 'users', userUid), {
+          fullName: cleanName,
+          companyName: cleanCompany,
+          detailedAddress: cleanAddress,
+          phone: normalizedPhone,
+          email: cleanEmail,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(doc(db, 'users', userUid), {
+          uid: userUid,
+          fullName: cleanName,
+          companyName: cleanCompany,
+          detailedAddress: cleanAddress,
+          phone: normalizedPhone,
+          email: cleanEmail,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
       saveLastAuthHint({
         email: cleanEmail,
         phone: normalizedPhone,
+        detailedAddress: cleanAddress,
         displayName: cleanName,
       });
       if (!hasReceivedWelcomeNotification(userUid)) {
@@ -287,7 +336,7 @@ export function LoginGateView({
         setErrorMsg(err.message);
       } else {
         setErrorMsg('حدث خطأ أثناء حفظ البيانات. يرجى التحقق من المدخلات والمحاولة مرة أخرى.');
-        handleFirestoreError(err, OperationType.CREATE, path);
+        handleFirestoreError(err, userProfile ? OperationType.UPDATE : OperationType.CREATE, path);
       }
     } finally {
       setSaving(false);
@@ -355,9 +404,9 @@ export function LoginGateView({
                 ? 'افتح حسابك ببصمة الإصبع'
                 : !isAccountVerified
                 ? 'تأكيد البريد الإلكتروني'
-                : userProfile
+                : hasCompleteProfile
                 ? 'مرحباً بعودتك إلى سند'
-                : 'استكمال بيانات حسابك للدخول'}
+                : 'استكمال رقم التليفون والعنوان للدخول'}
             </h1>
             <p className="mt-1 text-xs text-slate-600 leading-relaxed">
               {!userUid
@@ -366,9 +415,9 @@ export function LoginGateView({
                 ? 'حسابك محفوظ على هذا الجهاز — أكّد هويتك ببصمة الإصبع للدخول المباشر.'
                 : !isAccountVerified
                 ? 'أرسلنا رابط تفعيل إلى بريدك الإلكتروني لحماية حسابك وطلباتك.'
-                : userProfile
+                : hasCompleteProfile
                 ? 'حسابك موثّق وجاهز — اضغط للدخول مباشرة إلى المتجر ومتابعة طلباتك.'
-                : 'أدخل بياناتك وعنوان التوصيل مرة واحدة (اسم الشركة اختياري إن وجد — بدون شركة تتسوق بكاش أو إنستا باي / المحافظ أو الفيزا).'}
+                : 'للتعرف على مكانك والتواصل معك عند الطلب، يلزم إدخال رقم التليفون والعنوان بالتفصيل مرة واحدة فقط (اسم الشركة اختياري).'}
             </p>
           </div>
 
@@ -547,8 +596,8 @@ export function LoginGateView({
                   <span>تسجيل الخروج واستخدام حساب آخر</span>
                 </button>
               </div>
-            ) : userProfile ? (
-              /* RETURNING AUTHENTICATED USER WITH PROFILE */
+            ) : hasCompleteProfile && userProfile ? (
+              /* RETURNING AUTHENTICATED USER WITH COMPLETE PROFILE */
               <div className="space-y-4">
                 <div className="bg-[#F8F9FA] border border-slate-200 rounded-xl p-4 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
@@ -680,10 +729,21 @@ export function LoginGateView({
                 </div>
 
                 <div>
-                  <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 mb-1">
-                    <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                    <span>العنوان بالتفصيل</span>
-                  </label>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                    <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                      <MapPin className="w-3.5 h-3.5 text-[#C86D24]" />
+                      <span>العنوان بالتفصيل (مطلوب)</span>
+                    </label>
+                    <button
+                      type="button"
+                      disabled={capturingGps}
+                      onClick={handleCaptureAddressGps}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[11px] font-bold text-[#B45309] disabled:opacity-50 transition-colors cursor-pointer"
+                    >
+                      <LocateFixed className={`w-3.5 h-3.5 ${capturingGps ? 'animate-spin' : ''}`} />
+                      <span>{capturingGps ? 'جاري تحديد موقعك...' : 'تحديد موقعي بـ GPS'}</span>
+                    </button>
+                  </div>
                   <textarea
                     rows={2}
                     required
@@ -694,13 +754,22 @@ export function LoginGateView({
                     placeholder="المحافظة، الحي، الشارع، رقم العقار والدور"
                     className="w-full text-sm px-3 py-2.5 bg-[#F8F9FA] border border-slate-200 rounded-lg focus:outline-none focus:border-[#C86D24] focus:bg-white resize-none"
                   />
+                  {gpsFeedback && (
+                    <p
+                      className={`mt-1 text-[11px] font-medium ${
+                        gpsFeedback.type === 'success' ? 'text-emerald-700' : 'text-rose-700'
+                      }`}
+                    >
+                      {gpsFeedback.text}
+                    </p>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <div>
                     <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 mb-1">
-                      <Phone className="w-3.5 h-3.5 text-slate-400" />
-                      <span>رقم التليفون</span>
+                      <Phone className="w-3.5 h-3.5 text-[#C86D24]" />
+                      <span>رقم التليفون للتواصل (مطلوب)</span>
                     </label>
                     <input
                       type="tel"
@@ -745,17 +814,13 @@ export function LoginGateView({
                   disabled={saving}
                   className="w-full inline-flex items-center justify-center gap-2 py-3 px-6 bg-[#C86D24] text-white text-sm font-bold rounded-xl hover:bg-[#AE5D1D] disabled:opacity-50 transition-colors cursor-pointer"
                 >
-                  <span>{saving ? 'جاري الحفظ...' : 'حفظ البيانات والدخول إلى الموقع'}</span>
+                  <span>{saving ? 'جاري الحفظ...' : 'حفظ رقم التليفون والعنوان والدخول'}</span>
                   <ArrowLeft className="w-4 h-4" />
                 </button>
 
-                <button
-                  type="button"
-                  onClick={onEnterSite}
-                  className="w-full py-2 text-xs font-semibold text-slate-500 hover:text-[#13202C] transition-colors cursor-pointer"
-                >
-                  تخطي الآن والدخول للمتجر (يمكنك استكمال البيانات لاحقاً)
-                </button>
+                <p className="text-[11px] text-slate-500 text-center leading-relaxed">
+                  إدخال رقم التليفون والعنوان إلزامي لإتمام التسجيل بحساب Google حتى نتمكن من التواصل معك وتوصيل طلباتك بدقة.
+                </p>
               </form>
             )}
           </div>
@@ -763,7 +828,7 @@ export function LoginGateView({
 
         <div className="flex flex-wrap items-center justify-center gap-3 text-[11px] text-slate-500">
           <span>
-            © {new Date().getFullYear()} شركة سند للتوريدات والتجارة الإلكترونية (تأسست 2022)
+            © {new Date().getFullYear()} شركة سند للتوريدات والتجارة الإلكترونية (تأسست 2026)
           </span>
           <span>·</span>
           {onOpenPrivacy ? (

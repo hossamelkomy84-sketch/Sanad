@@ -38,6 +38,7 @@ import {
   Image as ImageIcon,
   Landmark,
   LayoutGrid,
+  Link2,
   MessageCircle,
   Plus,
   Search,
@@ -69,10 +70,12 @@ import {
   CAR_SALE_LISTING_STATUS_META,
   CarIntercityRequest,
   CarSaleListing,
+  COURIER_OWNERSHIP_META,
   COURIER_VEHICLE_LABELS,
   CompanyLimit,
   companyNameToId,
   Courier,
+  CourierVehicleOwnership,
   CRAFTSMAN_APP_FEE_PERCENT,
   CRAFTSMAN_STATUS_META,
   CRAFTSMAN_TRADE_META,
@@ -96,6 +99,7 @@ import {
   Product,
   ProductCost,
   PromoCode,
+  resolveCourierOwnership,
   ROADSIDE_APP_FEE_PERCENT,
   ROADSIDE_SERVICE_META,
   ROADSIDE_STATUS_META,
@@ -107,6 +111,7 @@ import {
   SUPERVISOR_SCOPES_META,
   SupervisorRole,
   SupervisorScope,
+  UserProfile,
   WATER_TANKER_CAPACITY_META,
   WATER_TANKER_STATUS_META,
   WaterTankerRequest,
@@ -126,7 +131,11 @@ import { StaffOperationsHubPanel } from './StaffOperationsHubPanel';
 import { AdminAuditAndKpisPanel } from './AdminAuditAndKpisPanel';
 import { SupervisorPaymentAccountsBar } from './supervisor/SupervisorTransferReviewPanel';
 import { RainAlertToggleButton } from './RainWeatherOverlay';
+import { ChristmasOwnerToggleButton } from './ChristmasFestiveOverlay';
 import { StaffTrainingGuideButton } from './StaffTrainingGuideModal';
+import { OwnerEntityAccountLinker } from './OwnerEntityAccountLinker';
+import { OwnerWaterTankerLinkerPanel } from './OwnerWaterTankerLinkerPanel';
+import { NationalIdPhotoPreview } from './NationalIdPhotoUploader';
 
 interface OwnerDashboardProps {
   ownerUid: string;
@@ -152,6 +161,8 @@ export type OwnerSectionId =
   | 'couriers_hr'
   | 'companies_payroll'
   | 'merchants_settlements'
+  | 'entity_accounts'
+  | 'water_tankers'
   | 'promos'
   | 'transactions'
   | 'service_profits';
@@ -240,6 +251,9 @@ export function OwnerDashboard({
   // Add & Edit Staff/Supervisors form state (CEO, CFO, Internal HR, General, Scoped, Customer Service)
   const [supName, setSupName] = useState('');
   const [supEmail, setSupEmail] = useState('');
+  const [supEmailMenuOpen, setSupEmailMenuOpen] = useState(false);
+  const [staffCandidateUsers, setStaffCandidateUsers] = useState<UserProfile[]>([]);
+  const [loadingStaffCandidates, setLoadingStaffCandidates] = useState(false);
   const [supRole, setSupRole] = useState<SupervisorRole>('scoped');
   const [supScopes, setSupScopes] = useState<SupervisorScope[]>([]);
   const [supShiftType, setSupShiftType] = useState<StaffShiftType>('morning');
@@ -261,6 +275,8 @@ export function OwnerDashboard({
   const [courierEmail, setCourierEmail] = useState('');
   const [courierPhone, setCourierPhone] = useState('');
   const [courierZone, setCourierZone] = useState('');
+  const [courierOwnership, setCourierOwnership] =
+    useState<CourierVehicleOwnership>('own_vehicle');
   const [addingCourier, setAddingCourier] = useState(false);
   const [courierError, setCourierError] = useState<string | null>(null);
   const [courierSuccess, setCourierSuccess] = useState<string | null>(null);
@@ -304,6 +320,101 @@ export function OwnerDashboard({
     activeSection === 'transactions';
   const needServiceProfitsData =
     activeSection === 'overview' || activeSection === 'service_profits';
+
+  // Load registered user accounts for live email/name autocomplete in the Staff & Leadership section
+  useEffect(() => {
+    if (activeSection !== 'staff' || staffCandidateUsers.length > 0) return;
+    let cancelled = false;
+    setLoadingStaffCandidates(true);
+    void getDocs(query(collection(db, 'users'), limit(400)))
+      .then((snap) => {
+        if (cancelled) return;
+        const list: UserProfile[] = snap.docs
+          .map((d) => {
+            const raw = d.data() as Partial<UserProfile>;
+            return {
+              uid: raw.uid || d.id,
+              fullName: raw.fullName || '',
+              companyName: raw.companyName || '',
+              detailedAddress: raw.detailedAddress || '',
+              phone: raw.phone || '',
+              email: raw.email || '',
+              createdAt: raw.createdAt,
+              updatedAt: raw.updatedAt,
+            };
+          })
+          .filter((u) => Boolean(u.email?.trim()));
+        setStaffCandidateUsers(list);
+      })
+      .catch(() => {
+        // Non-blocking fallback if user list cannot be read
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingStaffCandidates(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSection, staffCandidateUsers.length]);
+
+  const supEmailMatches = useMemo(() => {
+    const q = supEmail.trim().toLowerCase();
+    if (q.length < 2) return [];
+    const seen = new Set<string>();
+    const results: Array<{
+      email: string;
+      name: string;
+      phone: string;
+      companyName: string;
+      existingRoleLabel?: string;
+    }> = [];
+
+    const existingMap = new Map<string, string>();
+    for (const s of supervisors) {
+      if (s.email) {
+        existingMap.set(s.email.trim().toLowerCase(), getStaffRoleLabel(getEffectiveStaffRole(s)));
+      }
+    }
+
+    for (const u of staffCandidateUsers) {
+      const em = (u.email || '').trim().toLowerCase();
+      if (!em || seen.has(em)) continue;
+      const nm = (u.fullName || '').trim();
+      const ph = (u.phone || '').trim();
+      if (
+        em.includes(q) ||
+        nm.toLowerCase().includes(q) ||
+        (ph && ph.includes(q))
+      ) {
+        seen.add(em);
+        results.push({
+          email: u.email.trim(),
+          name: nm || u.email.split('@')[0],
+          phone: ph,
+          companyName: (u.companyName || '').trim(),
+          existingRoleLabel: existingMap.get(em),
+        });
+      }
+    }
+
+    for (const s of supervisors) {
+      const em = (s.email || '').trim().toLowerCase();
+      if (!em || seen.has(em)) continue;
+      const nm = (s.name || '').trim();
+      if (em.includes(q) || nm.toLowerCase().includes(q)) {
+        seen.add(em);
+        results.push({
+          email: s.email.trim(),
+          name: nm || s.email.split('@')[0],
+          phone: '',
+          companyName: '',
+          existingRoleLabel: getStaffRoleLabel(getEffectiveStaffRole(s)),
+        });
+      }
+    }
+
+    return results.slice(0, 12);
+  }, [supEmail, staffCandidateUsers, supervisors]);
 
   // Core executive & financial listeners (strictly bounded with safe caps)
   useEffect(() => {
@@ -1559,6 +1670,7 @@ export function OwnerDashboard({
         name: cleanName,
         phone: cleanPhone,
         zone: cleanZone,
+        vehicleOwnership: courierOwnership,
         status: 'approved',
         active: true,
         addedBy: ownerUid,
@@ -1569,6 +1681,7 @@ export function OwnerDashboard({
       setCourierEmail('');
       setCourierPhone('');
       setCourierZone('');
+      setCourierOwnership('own_vehicle');
       setCourierSuccess(`تمت إضافة المندوب «${cleanName}» وتفعيل حساب المندوب له فوراً.`);
     } catch (err) {
       setCourierError('تعذر إضافة المندوب حالياً.');
@@ -1585,6 +1698,24 @@ export function OwnerDashboard({
         active: !courier.active,
         updatedAt: serverTimestamp(),
       });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `couriers/${courier.id}`);
+    }
+  }
+
+  async function handleToggleCourierOwnership(courier: Courier) {
+    const current = resolveCourierOwnership(courier.vehicleOwnership);
+    const next: CourierVehicleOwnership =
+      current === 'company_vehicle' ? 'own_vehicle' : 'company_vehicle';
+    try {
+      await updateDoc(doc(db, 'couriers', courier.id), {
+        vehicleOwnership: next,
+        updatedAt: serverTimestamp(),
+      });
+      const meta = COURIER_OWNERSHIP_META[next];
+      setCourierSuccess(
+        `تم تحديث نظام محاسبة «${courier.name}» إلى ${meta.shortLabelAr} (${meta.courierPercent}% للمندوب / ${meta.companyPercent}% لسند).`
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `couriers/${courier.id}`);
     }
@@ -1941,6 +2072,14 @@ export function OwnerDashboard({
       title: 'تسويات ومبيعات التجار والمطاعم',
       subtitle: 'متابعة مبيعات التجار الشركاء واحتساب المستحقات الشهرية للصرف',
     },
+    entity_accounts: {
+      title: 'ربط المطاعم والصيدليات والتجار والأطباء بالحسابات',
+      subtitle: 'ربط الكيانات الشريكة بحسابات المستخدمين عبر اسم المستخدم وإضافة أو تغيير أو إلغاء الحسابات',
+    },
+    water_tankers: {
+      title: 'ربط وإضافة عربيات المياه (5 / 10 / 20 / 25 طن)',
+      subtitle: 'ربط المستخدمين بعربيات المياه بالإيميل والتليفون والعنوان لفتح صفحتهم وتفعيل اللوكيشن بعد الملء من الغراب',
+    },
     promos: {
       title: 'أكواد الخصم والكوبونات',
       subtitle: 'توليد وإدارة كوبونات الخصم للموظفين والشركات',
@@ -2118,6 +2257,26 @@ export function OwnerDashboard({
           },
           ...(isFinancialOwner
             ? [
+                {
+                  id: 'entity_accounts',
+                  title: 'ربط حسابات المطاعم والصيدليات والتجار والأطباء',
+                  description: 'ربط الكيانات بحسابات المستخدمين بالاسم أو إضافة/تغيير/إلغاء الحسابات',
+                  icon: <Link2 className="w-4.5 h-4.5" />,
+                  active: activeSection === 'entity_accounts',
+                  badge: `${merchants.length} كيان`,
+                  badgeTone: 'metric' as const,
+                  onClick: () => openOwnerSection('entity_accounts'),
+                },
+                {
+                  id: 'water_tankers',
+                  title: 'ربط وإضافة عربيات المياه (5 - 25 طن)',
+                  description: 'ربط حساب السائق بسعة العربية والإيميل والتليفون والعنوان وفتح صفحته فوراً',
+                  icon: <Droplets className="w-4.5 h-4.5" />,
+                  active: activeSection === 'water_tankers',
+                  badge: '5-25 طن',
+                  badgeTone: 'metric' as const,
+                  onClick: () => openOwnerSection('water_tankers'),
+                },
                 {
                   id: 'merchants_settlements',
                   title: 'تسويات ومبيعات التجار والمطاعم',
@@ -2317,7 +2476,15 @@ export function OwnerDashboard({
             actorUid={ownerUid}
             actorName={userDisplayName || (isFinancialOwner ? 'صاحب الموقع' : 'المدير التنفيذي')}
             actorRole={isFinancialOwner ? 'المالك' : 'المدير التنفيذي'}
+            isSiteOwner={isFinancialOwner}
           />
+
+          {isFinancialOwner && (
+            <ChristmasOwnerToggleButton
+              actorUid={ownerUid}
+              actorName={userDisplayName || 'صاحب الموقع'}
+            />
+          )}
 
           {activeSection !== 'overview' && (
             <button
@@ -2628,6 +2795,22 @@ export function OwnerDashboard({
               <>
                 <button
                   type="button"
+                  onClick={() => openOwnerSection('entity_accounts')}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-lg bg-amber-50 text-[#9A4E12] border border-amber-300 hover:bg-amber-100 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Link2 className="w-3.5 h-3.5 text-[#C86D24]" />
+                  <span>ربط المطاعم والصيدليات والأطباء</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openOwnerSection('water_tankers')}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-lg bg-sky-50 text-[#0369A1] border border-sky-300 hover:bg-sky-100 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Droplets className="w-3.5 h-3.5 text-[#0369A1]" />
+                  <span>عربيات المياه (ربط وإضافة)</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => openOwnerSection('merchants_settlements')}
                   className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg bg-[#F8F9FA] text-[#13202C] border border-slate-200 hover:border-[#C86D24] whitespace-nowrap shrink-0 cursor-pointer"
                 >
@@ -2868,21 +3051,100 @@ export function OwnerDashboard({
                 />
               </div>
 
-              <div>
+              <div className="relative">
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  البريد الإلكتروني (حساب Google)
+                  البريد الإلكتروني (حساب Google — اكتب حرفين للبحث التلقائي)
                 </label>
-                <input
-                  type="email"
-                  required
-                  minLength={5}
-                  maxLength={160}
-                  value={supEmail}
-                  onChange={(e) => setSupEmail(e.target.value)}
-                  placeholder="staff@gmail.com"
-                  dir="ltr"
-                  className="w-full text-xs text-right px-3 py-2 bg-[#F8F9FA] border border-slate-200 rounded-lg focus:outline-none focus:border-[#C86D24]"
-                />
+                <div className="relative">
+                  <input
+                    type="email"
+                    required
+                    minLength={5}
+                    maxLength={160}
+                    autoComplete="off"
+                    value={supEmail}
+                    onFocus={() => setSupEmailMenuOpen(true)}
+                    onBlur={() => window.setTimeout(() => setSupEmailMenuOpen(false), 160)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') setSupEmailMenuOpen(false);
+                    }}
+                    onChange={(e) => {
+                      setSupEmail(e.target.value);
+                      setSupEmailMenuOpen(true);
+                    }}
+                    placeholder="اكتب حرفين أو 3 من البريد أو الاسم للبحث..."
+                    dir="ltr"
+                    className="w-full text-xs text-right pr-3 pl-8 py-2 bg-[#F8F9FA] border border-slate-200 rounded-lg focus:outline-none focus:border-[#C86D24]"
+                  />
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                </div>
+
+                {supEmailMenuOpen && supEmail.trim().length >= 2 && (
+                  <div
+                    role="listbox"
+                    aria-label="نتائج البحث عن الحسابات المسجلة"
+                    className="absolute z-30 left-0 right-0 mt-1.5 bg-white border border-slate-200 rounded-xl shadow-lg max-h-64 overflow-y-auto divide-y divide-slate-100"
+                  >
+                    {loadingStaffCandidates && supEmailMatches.length === 0 ? (
+                      <div className="px-3 py-2.5 text-[11px] text-slate-500 text-center">
+                        جاري تحميل قائمة الحسابات...
+                      </div>
+                    ) : supEmailMatches.length === 0 ? (
+                      <div className="px-3 py-2.5 text-[11px] text-slate-500 text-center">
+                        لا توجد حسابات مسجلة مطابقة — يمكنك إكمال كتابة البريد الإلكتروني يدوياً
+                      </div>
+                    ) : (
+                      <>
+                        <div className="px-3 py-1.5 bg-slate-50 text-[10px] font-bold text-slate-500 flex items-center justify-between">
+                          <span>حسابات مسجلة مطابقة — اضغط للاختيار</span>
+                          <span className="font-mono-nums text-[#C86D24]">
+                            {supEmailMatches.length} نتيجة
+                          </span>
+                        </div>
+                        {supEmailMatches.map((cand) => (
+                          <button
+                            key={cand.email}
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              setSupEmail(cand.email);
+                              if (cand.name) setSupName(cand.name);
+                              setSupEmailMenuOpen(false);
+                              setSupError(null);
+                            }}
+                            className="w-full text-right px-3 py-2 hover:bg-amber-50/80 transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-xs font-bold text-[#13202C] truncate">
+                                  {cand.name}
+                                </span>
+                                {cand.existingRoleLabel && (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-[#9A4E12]">
+                                    {cand.existingRoleLabel}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-500 truncate mt-0.5" dir="ltr">
+                                {cand.email}
+                              </div>
+                              {(cand.phone || cand.companyName) && (
+                                <div className="text-[10px] text-slate-400 truncate mt-0.5">
+                                  {cand.phone ? cand.phone : ''}
+                                  {cand.phone && cand.companyName ? ' · ' : ''}
+                                  {cand.companyName ? cand.companyName : ''}
+                                </div>
+                              )}
+                            </div>
+                            <span className="text-[11px] font-bold text-[#C86D24] shrink-0">
+                              اختيار
+                            </span>
+                          </button>
+                        ))}
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -3213,6 +3475,23 @@ export function OwnerDashboard({
         </div>
       )}
 
+      {/* SECTION: OWNER ENTITY ACCOUNT LINKER (RESTAURANTS, PHARMACIES, SHOPS, DOCTORS) */}
+      {isFinancialOwner && activeSection === 'entity_accounts' && (
+        <OwnerEntityAccountLinker
+          ownerUid={ownerUid}
+          ownerName={userDisplayName}
+          merchants={merchants}
+        />
+      )}
+
+      {/* SECTION: OWNER WATER TANKERS LINKER (5 / 10 / 20 / 25 TONS) */}
+      {isFinancialOwner && activeSection === 'water_tankers' && (
+        <OwnerWaterTankerLinkerPanel
+          ownerUid={ownerUid}
+          ownerName={userDisplayName}
+        />
+      )}
+
       {/* SECTION: DELIVERY COURIERS & PARTNER COMPANY HR REPRESENTATIVES */}
       {activeSection === 'couriers_hr' && (
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
@@ -3288,6 +3567,23 @@ export function OwnerDashboard({
                   className="w-full text-xs px-3 py-2 bg-[#F8F9FA] border border-slate-200 rounded-lg focus:outline-none focus:border-[#C86D24]"
                 />
               </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  ملكية المركبة ونسبة العمولة *
+                </label>
+                <select
+                  value={courierOwnership}
+                  onChange={(e) => setCourierOwnership(e.target.value as CourierVehicleOwnership)}
+                  className="w-full text-xs px-3 py-2 bg-[#F8F9FA] border border-slate-200 rounded-lg focus:outline-none focus:border-[#C86D24]"
+                >
+                  <option value="own_vehicle">
+                    صاحب موتوسيكل / مركبة خاصة (75% للمندوب / 25% لشركة سند)
+                  </option>
+                  <option value="company_vehicle">
+                    معيّن على تروسيكل / مركبة الشركة (25% للمندوب / 75% لشركة سند)
+                  </option>
+                </select>
+              </div>
             </div>
 
             {courierError && <p className="text-xs text-rose-700">{courierError}</p>}
@@ -3354,6 +3650,21 @@ export function OwnerDashboard({
                               {COURIER_VEHICLE_LABELS[c.vehicleType] || c.vehicleType}
                             </span>
                           )}
+                          {(() => {
+                            const own = resolveCourierOwnership(c.vehicleOwnership);
+                            const meta = COURIER_OWNERSHIP_META[own];
+                            return (
+                              <span
+                                className={`text-[10px] px-1.5 py-0.5 rounded border font-bold ${
+                                  own === 'company_vehicle'
+                                    ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                    : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                }`}
+                              >
+                                {meta.shortLabelAr} ({meta.courierPercent}% / {meta.companyPercent}%)
+                              </span>
+                            );
+                          })()}
                           {c.zone && (
                             <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-[#9A4E12] border border-amber-200 font-semibold">
                               {c.zone}
@@ -3373,8 +3684,13 @@ export function OwnerDashboard({
                             {c.notes}
                           </div>
                         )}
+                        <NationalIdPhotoPreview
+                          frontImageUrl={c.idCardFrontImageUrl}
+                          backImageUrl={c.idCardBackImageUrl}
+                          holderName={c.name}
+                        />
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                         {isPending ? (
                           <>
                             <button
@@ -3393,17 +3709,28 @@ export function OwnerDashboard({
                             </button>
                           </>
                         ) : (
-                          <button
-                            type="button"
-                            onClick={() => handleToggleCourierActive(c)}
-                            className={`px-2.5 py-1.5 text-[11px] font-bold rounded-md border cursor-pointer ${
-                              c.active
-                                ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
-                                : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
-                            }`}
-                          >
-                            {c.active ? 'إيقاف' : 'تفعيل'}
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleCourierOwnership(c)}
+                              className="px-2 py-1.5 text-[10px] font-bold rounded-md border bg-white text-[#13202C] border-slate-200 hover:border-[#C86D24] cursor-pointer"
+                            >
+                              {resolveCourierOwnership(c.vehicleOwnership) === 'company_vehicle'
+                                ? 'مركبة خاصة 75%'
+                                : 'تروسيكل الشركة 25%'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleCourierActive(c)}
+                              className={`px-2.5 py-1.5 text-[11px] font-bold rounded-md border cursor-pointer ${
+                                c.active
+                                  ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                                  : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                              }`}
+                            >
+                              {c.active ? 'إيقاف' : 'تفعيل'}
+                            </button>
+                          </>
                         )}
                         <button
                           type="button"

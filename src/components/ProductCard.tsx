@@ -52,12 +52,12 @@ export const ProductCard = memo(function ProductCard({
   const weightBased = isWeightBasedProduct(product);
   const effectiveWeight = weightBased ? selectedWeightKg : 1;
 
-  const finalPrice = calculateWeightedUnitPrice(product.basePrice, paymentMethod, effectiveWeight);
+  const finalPrice = calculateWeightedUnitPrice(product.basePrice, paymentMethod, effectiveWeight, product.category);
   const compareFinalPrice =
     product.isOnOffer &&
     product.compareAtBasePrice &&
     product.compareAtBasePrice > product.basePrice
-      ? calculateWeightedUnitPrice(product.compareAtBasePrice, paymentMethod, effectiveWeight)
+      ? calculateWeightedUnitPrice(product.compareAtBasePrice, paymentMethod, effectiveWeight, product.category)
       : null;
 
   const savingsPercent =

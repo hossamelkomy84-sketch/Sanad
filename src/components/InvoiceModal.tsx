@@ -185,7 +185,7 @@ export function InvoiceModal({ order, onClose }: InvoiceModalProps) {
               <div>
                 <h2 className="font-display text-xl font-extrabold text-[#13202C]">متجر سند (SANAD)</h2>
                 <p className="text-xs text-slate-600 mt-0.5">
-                  شركة سند للتوريدات والتجارة الإلكترونية — تأسست عام 2022
+                  شركة سند للتوريدات والتجارة الإلكترونية — تأسست عام 2026
                 </p>
                 <p className="text-[11px] font-semibold text-[#C86D24] mt-0.5">
                   طبقاً لأحكام الشريعة الإسلامية

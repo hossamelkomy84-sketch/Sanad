@@ -42,12 +42,17 @@ import {
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { StaffTrainingGuideButton } from './StaffTrainingGuideModal';
 import {
+  calculateCourierTripSplit,
   COURIER_LEAVE_TYPE_LABELS,
+  COURIER_OWNERSHIP_META,
+  COURIER_PAYMENT_BUCKET_LABELS,
   COURIER_VEHICLE_LABELS,
   Courier,
   CourierHrAdjustment,
   CourierLeaveRequest,
   CourierLeaveType,
+  CourierPaymentBucket,
+  CourierVehicleOwnership,
   CourierVehicleType,
   emailToId,
   ERRAND_STATUS_META,
@@ -55,6 +60,8 @@ import {
   Order,
   ORDER_STATUS_META,
   PAYMENT_METHOD_LABELS,
+  resolveCourierOwnership,
+  resolveCourierPaymentBucket,
   UserProfile,
 } from '../types';
 import { formatEGP } from '../utils/pricing';
@@ -73,6 +80,8 @@ import {
 import { ProviderCollectionBadge } from './ProviderCollectionBadge';
 import { OrderCourierChatPanel } from './OrderCourierChatPanel';
 import { haversineDistanceKm } from '../utils/matrouhGeo';
+import { NationalIdPhotoUploader } from './NationalIdPhotoUploader';
+import { sendSanadNotification } from '../utils/sanadNotifications';
 
 interface CourierPortalViewProps {
   userUid: string | null;
@@ -87,7 +96,30 @@ interface CourierPortalViewProps {
   onBack: () => void;
 }
 
-const VEHICLE_OPTIONS: CourierVehicleType[] = ['motorcycle', 'car', 'bicycle', 'van', 'other'];
+const VEHICLE_OPTIONS: CourierVehicleType[] = [
+  'motorcycle',
+  'tricycle',
+  'car',
+  'bicycle',
+  'van',
+  'other',
+];
+
+interface CompletedTripSummary {
+  kind: 'order' | 'errand';
+  referenceNumber: string;
+  customerName: string;
+  paymentBucket: CourierPaymentBucket;
+  paymentLabelAr: string;
+  cashCollectedInHandEgp: number;
+  orderTotalEgp: number;
+  tripFeeEgp: number;
+  courierPercent: 75 | 25;
+  companyPercent: 25 | 75;
+  courierNetEgp: number;
+  companyCommissionEgp: number;
+  ownershipLabelAr: string;
+}
 
 function toLocalDateKey(date: Date): string {
   const y = date.getFullYear();
@@ -144,6 +176,7 @@ export function CourierPortalView({
   );
   const [deliveryFilter, setDeliveryFilter] = useState<'active' | 'delivered' | 'all'>('active');
   const [selectedDateKey, setSelectedDateKey] = useState<string>(() => toLocalDateKey(new Date()));
+  const [earningsPeriod, setEarningsPeriod] = useState<'day' | 'month' | 'all'>('day');
   const [allCouriers, setAllCouriers] = useState<Courier[]>([]);
   const [previewCourierId, setPreviewCourierId] = useState<string>('');
   const [orders, setOrders] = useState<Order[]>([]);
@@ -154,6 +187,9 @@ export function CourierPortalView({
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [busyCourierReviewId, setBusyCourierReviewId] = useState<string | null>(null);
   const [confirmDeliverOrderId, setConfirmDeliverOrderId] = useState<string | null>(null);
+  const [completedTripSummary, setCompletedTripSummary] = useState<CompletedTripSummary | null>(
+    null
+  );
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -200,7 +236,12 @@ export function CourierPortalView({
   const [applyVehicle, setApplyVehicle] = useState<CourierVehicleType>(
     () => myCourier?.vehicleType || 'motorcycle'
   );
+  const [applyVehicleOwnership, setApplyVehicleOwnership] = useState<CourierVehicleOwnership>(
+    () => resolveCourierOwnership(myCourier?.vehicleOwnership)
+  );
   const [applyNotes, setApplyNotes] = useState(() => myCourier?.notes || '');
+  const [applyIdFront, setApplyIdFront] = useState(() => myCourier?.idCardFrontImageUrl || '');
+  const [applyIdBack, setApplyIdBack] = useState(() => myCourier?.idCardBackImageUrl || '');
   const [submittingApp, setSubmittingApp] = useState(false);
   const [applyError, setApplyError] = useState<string | null>(null);
   const [applySuccess, setApplySuccess] = useState<string | null>(null);
@@ -499,7 +540,30 @@ export function CourierPortalView({
         deliveredAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      setFeedback(`تم تأكيد تسليم طلب «وصلي طلب» رقم ${errand.errandNumber} بنجاح.`);
+      const tripFee = errand.finalCustomerFee > 0 ? errand.finalCustomerFee : errand.deliveryFeeBase;
+      const ownership = resolveCourierOwnership(activeCourier?.vehicleOwnership);
+      const split = calculateCourierTripSplit(tripFee, ownership);
+      const bucket = resolveCourierPaymentBucket(errand.paymentMethod);
+      const isCash = bucket === 'cash';
+      setSelectedDateKey(toLocalDateKey(new Date()));
+      setCompletedTripSummary({
+        kind: 'errand',
+        referenceNumber: errand.errandNumber,
+        customerName: errand.customerName,
+        paymentBucket: bucket,
+        paymentLabelAr: COURIER_PAYMENT_BUCKET_LABELS[bucket].labelAr,
+        cashCollectedInHandEgp: isCash ? errand.finalCustomerFee : 0,
+        orderTotalEgp: errand.finalCustomerFee,
+        tripFeeEgp: split.tripFeeEgp,
+        courierPercent: split.courierPercent,
+        companyPercent: split.companyPercent,
+        courierNetEgp: split.courierNetEgp,
+        companyCommissionEgp: split.companyCommissionEgp,
+        ownershipLabelAr: COURIER_OWNERSHIP_META[ownership].shortLabelAr,
+      });
+      setFeedback(
+        `تم تسليم طلب «وصلي طلب» رقم ${errand.errandNumber} — صافيك (${split.courierPercent}%): ${formatEGP(split.courierNetEgp)} | عمولة سند (${split.companyPercent}%): ${formatEGP(split.companyCommissionEgp)}.`
+      );
     } catch (err) {
       console.error('Failed to deliver errand:', err);
       setErrorMsg(formatCourierActionError(err, 'تعذر تأكيد تسليم الطلب حالياً. يرجى المحاولة مرة أخرى.'));
@@ -544,32 +608,105 @@ export function CourierPortalView({
     return orders;
   }, [deliveryFilter, activeDeliveries, deliveredOrders, orders]);
 
-  // Daily COD Cash Custody calculations for selectedDateKey
+  const activeCourierOwnership = resolveCourierOwnership(activeCourier?.vehicleOwnership);
+  const activeCourierOwnershipMeta = COURIER_OWNERSHIP_META[activeCourierOwnership];
+
+  // Daily / Monthly / All-Time COD Cash Custody + InstaPay / Vodafone Cash / Visa + 75%/25% or 25%/75% Split calculations
   const dailyCustody = useMemo(() => {
+    const selectedMonthPrefix = selectedDateKey.slice(0, 7);
+    const matchesPeriod = (refDate: Date | null): boolean => {
+      if (earningsPeriod === 'all') return true;
+      if (!refDate) return false;
+      const key = toLocalDateKey(refDate);
+      if (earningsPeriod === 'month') return key.startsWith(selectedMonthPrefix);
+      return key === selectedDateKey;
+    };
+
     const dayDelivered = deliveredOrders.filter((order) => {
       const refDate =
         getTimestampDate(order.deliveredAt) ??
         getTimestampDate(order.updatedAt) ??
         getTimestampDate(order.createdAt);
-      if (!refDate) return false;
-      return toLocalDateKey(refDate) === selectedDateKey;
+      return matchesPeriod(refDate);
+    });
+
+    const dayDeliveredErrands = errandDeliveries.filter((errand) => {
+      if (errand.status !== 'delivered') return false;
+      const refDate =
+        getTimestampDate(errand.deliveredAt) ??
+        getTimestampDate(errand.updatedAt) ??
+        getTimestampDate(errand.createdAt);
+      return matchesPeriod(refDate);
     });
 
     const codOrders = dayDelivered.filter((o) => o.paymentMethod === 'cod');
     const deferredOrders = dayDelivered.filter((o) => o.paymentMethod !== 'cod');
-    const codTotalCollected =
-      Math.round(codOrders.reduce((sum, o) => sum + o.finalTotal, 0) * 100) / 100;
-    const deferredTotal =
-      Math.round(deferredOrders.reduce((sum, o) => sum + o.finalTotal, 0) * 100) / 100;
+
+    let cashInHandTotal = 0;
+    let instapayTotal = 0;
+    let vodafoneCashTotal = 0;
+    let otherWalletTotal = 0;
+    let visaTotal = 0;
+    let deferredTotal = 0;
+    let totalTripFees = 0;
+    let courierNetTotal = 0;
+    let companyCommissionTotal = 0;
+
+    const addBucketAmount = (bucket: CourierPaymentBucket, amount: number) => {
+      if (bucket === 'cash') cashInHandTotal += amount;
+      else if (bucket === 'instapay') instapayTotal += amount;
+      else if (bucket === 'vodafone_cash') vodafoneCashTotal += amount;
+      else if (bucket === 'other_wallet') otherWalletTotal += amount;
+      else if (bucket === 'visa') visaTotal += amount;
+      else deferredTotal += amount;
+    };
+
+    for (const o of dayDelivered) {
+      const bucket = resolveCourierPaymentBucket(o.paymentMethod, o.transferChannel);
+      addBucketAmount(bucket, o.finalTotal || 0);
+      const fee = o.codShippingFee ?? 0;
+      const split = calculateCourierTripSplit(fee, activeCourierOwnership);
+      totalTripFees += split.tripFeeEgp;
+      courierNetTotal += split.courierNetEgp;
+      companyCommissionTotal += split.companyCommissionEgp;
+    }
+
+    for (const e of dayDeliveredErrands) {
+      const bucket = resolveCourierPaymentBucket(e.paymentMethod);
+      const errandAmount = e.finalCustomerFee > 0 ? e.finalCustomerFee : e.deliveryFeeBase || 0;
+      addBucketAmount(bucket, errandAmount);
+      const split = calculateCourierTripSplit(errandAmount, activeCourierOwnership);
+      totalTripFees += split.tripFeeEgp;
+      courierNetTotal += split.courierNetEgp;
+      companyCommissionTotal += split.companyCommissionEgp;
+    }
+
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const cashRounded = round2(cashInHandTotal);
+    const courierNetRounded = round2(courierNetTotal);
+    const companyCommRounded = round2(companyCommissionTotal);
+    // Net cash courier must hand over to Sanad after keeping their trip net share
+    const netCashDueToCompany = round2(cashRounded - courierNetRounded);
 
     return {
       dayDelivered,
+      dayDeliveredErrands,
+      totalTripsCount: dayDelivered.length + dayDeliveredErrands.length,
       codOrders,
       deferredOrders,
-      codTotalCollected,
-      deferredTotal,
+      codTotalCollected: cashRounded,
+      cashInHandTotal: cashRounded,
+      instapayTotal: round2(instapayTotal),
+      vodafoneCashTotal: round2(vodafoneCashTotal),
+      otherWalletTotal: round2(otherWalletTotal),
+      visaTotal: round2(visaTotal),
+      deferredTotal: round2(deferredTotal),
+      totalTripFees: round2(totalTripFees),
+      courierNetTotal: courierNetRounded,
+      companyCommissionTotal: companyCommRounded,
+      netCashDueToCompany,
     };
-  }, [deliveredOrders, selectedDateKey]);
+  }, [deliveredOrders, errandDeliveries, selectedDateKey, earningsPeriod, activeCourierOwnership]);
 
   async function handleSubmitCourierApplication(e: React.FormEvent) {
     e.preventDefault();
@@ -601,6 +738,10 @@ export function CourierPortalView({
       setApplyError('يرجى تحديد المنطقة أو النطاق الجغرافي الذي تعمل به.');
       return;
     }
+    if (!applyIdFront || !applyIdBack) {
+      setApplyError('لا يمكن إكمال الطلب بدون تصوير بطاقة الرقم القومي (وش وظهر).');
+      return;
+    }
 
     submittingAppRef.current = true;
     setSubmittingApp(true);
@@ -616,7 +757,10 @@ export function CourierPortalView({
           phone: cleanPhone,
           zone: cleanZone,
           vehicleType: applyVehicle,
+          vehicleOwnership: applyVehicleOwnership,
           notes: cleanNotes,
+          idCardFrontImageUrl: applyIdFront,
+          idCardBackImageUrl: applyIdBack,
           status: 'pending',
           updatedAt: serverTimestamp(),
         });
@@ -627,7 +771,10 @@ export function CourierPortalView({
           phone: cleanPhone,
           zone: cleanZone,
           vehicleType: applyVehicle,
+          vehicleOwnership: applyVehicleOwnership,
           notes: cleanNotes,
+          idCardFrontImageUrl: applyIdFront,
+          idCardBackImageUrl: applyIdBack,
           status: 'pending',
           active: false,
           addedBy: userUid,
@@ -726,7 +873,9 @@ export function CourierPortalView({
         ? orders
             .filter(
               (o) =>
-                o.status === 'out_for_delivery' && o.assignedCourierId === myCourier.id
+                o.assignedCourierId === myCourier.id &&
+                (o.status === 'out_for_delivery' ||
+                  (o.status === 'preparing' && o.courierSeen === true))
             )
             .map((o) => o.id)
         : [],
@@ -824,6 +973,8 @@ export function CourierPortalView({
 
       const payload: Record<string, unknown> = {
         status: 'out_for_delivery',
+        deliveryStage: 'on_the_way_to_customer',
+        pickedUpFromRestaurantAt: serverTimestamp(),
         courierSeen: true,
         updatedAt: serverTimestamp(),
       };
@@ -837,8 +988,19 @@ export function CourierPortalView({
 
       await updateDoc(doc(db, 'orders', order.id), payload);
       void syncMerchantOrdersStatus(order.id, order.items, 'out_for_delivery');
+      if (order.customerId) {
+        void sendSanadNotification({
+          recipientUid: order.customerId,
+          senderUid: userUid,
+          category: 'system',
+          title: `استلم المندوب أوردرك #${order.orderNumber} وجاري التوصيل إليك الآن`,
+          body: `المندوب ${activeCourier?.name || 'دليفري سند'} استلم الأوردر من المطعم وهو في طريقه إليك الآن — تابعه مباشرة على الخريطة.`,
+          targetPage: 'track',
+          refId: order.id,
+        });
+      }
       setFeedback(
-        `تم تحديث الطلب ${order.orderNumber} إلى «تم استلام الدليفري للأوردر» وبدأ التتبع المباشر للعميل ✓`
+        `تم تحديث الطلب ${order.orderNumber} إلى «تم استلام الأوردر وجاري التوصيل للعميل» وبدأ التتبع المباشر على الخريطة ✓`
       );
       window.setTimeout(() => setFeedback(null), 4000);
     } catch (err) {
@@ -863,19 +1025,48 @@ export function CourierPortalView({
       const isCod = order.paymentMethod === 'cod';
       await updateDoc(doc(db, 'orders', order.id), {
         status: 'delivered',
+        deliveryStage: 'delivered',
         deliveredAt: serverTimestamp(),
         codCollected: isCod,
         courierSeen: true,
         updatedAt: serverTimestamp(),
       });
       void syncMerchantOrdersStatus(order.id, order.items, 'delivered');
+      if (order.customerId) {
+        void sendSanadNotification({
+          recipientUid: order.customerId,
+          senderUid: userUid,
+          category: 'system',
+          title: `تم تسليم أوردرك #${order.orderNumber} بنجاح ✓`,
+          body: `تم تسليم طلبك بواسطة المندوب ${activeCourier?.name || 'دليفري سند'}. يسعدنا تقييمك لخدمة التوصيل!`,
+          targetPage: 'track',
+          refId: order.id,
+        });
+      }
       setConfirmDeliverOrderId(null);
+      const ownership = resolveCourierOwnership(activeCourier?.vehicleOwnership);
+      const split = calculateCourierTripSplit(order.codShippingFee ?? 0, ownership);
+      const bucket = resolveCourierPaymentBucket(order.paymentMethod, order.transferChannel);
+      setSelectedDateKey(toLocalDateKey(new Date()));
+      setCompletedTripSummary({
+        kind: 'order',
+        referenceNumber: order.orderNumber,
+        customerName: order.customerName,
+        paymentBucket: bucket,
+        paymentLabelAr: COURIER_PAYMENT_BUCKET_LABELS[bucket].labelAr,
+        cashCollectedInHandEgp: isCod ? order.finalTotal : 0,
+        orderTotalEgp: order.finalTotal,
+        tripFeeEgp: split.tripFeeEgp,
+        courierPercent: split.courierPercent,
+        companyPercent: split.companyPercent,
+        courierNetEgp: split.courierNetEgp,
+        companyCommissionEgp: split.companyCommissionEgp,
+        ownershipLabelAr: COURIER_OWNERSHIP_META[ownership].shortLabelAr,
+      });
       setFeedback(
-        isCod
-          ? `تم تأكيد تسليم الطلب ${order.orderNumber} وإضافة ${formatEGP(order.finalTotal)} إلى كشف العهدة اليومي ✓`
-          : `تم تأكيد تسليم الطلب ${order.orderNumber} بنجاح ✓`
+        `تم تأكيد تسليم الطلب ${order.orderNumber} — صافيك من المشوار (${split.courierPercent}%): ${formatEGP(split.courierNetEgp)} | عمولة سند (${split.companyPercent}%): ${formatEGP(split.companyCommissionEgp)} ✓`
       );
-      window.setTimeout(() => setFeedback(null), 4500);
+      window.setTimeout(() => setFeedback(null), 5000);
     } catch (err) {
       console.error('Failed to confirm delivered:', err);
       setErrorMsg(formatCourierActionError(err, 'تعذر تأكيد التسليم حالياً. يرجى المحاولة مرة أخرى.'));
@@ -1418,6 +1609,42 @@ export function CourierPortalView({
 
               <div className="sm:col-span-2">
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  نظام العمل وملكية المركبة (يحدد نسبة المشوار تلقائياً) *
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {(
+                    [
+                      {
+                        id: 'own_vehicle' as CourierVehicleOwnership,
+                        title: 'صاحب الموتوسيكل / مركبة خاصة',
+                        sub: 'نسبتك 75% من المشوار · عمولة شركة سند 25%',
+                      },
+                      {
+                        id: 'company_vehicle' as CourierVehicleOwnership,
+                        title: 'معيّن على تروسيكل / مركبة الشركة',
+                        sub: 'نسبتك 25% من المشوار · نصيب شركة سند 75%',
+                      },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setApplyVehicleOwnership(opt.id)}
+                      className={`p-3 rounded-xl border text-right transition-all cursor-pointer ${
+                        applyVehicleOwnership === opt.id
+                          ? 'bg-amber-50 border-[#C86D24] ring-1 ring-[#C86D24]'
+                          : 'bg-[#F8F9FA] border-slate-200 hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="text-xs font-extrabold text-[#13202C]">{opt.title}</div>
+                      <div className="text-[11px] font-bold text-[#9A4E12] mt-0.5">{opt.sub}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
                   نطاق / مناطق التوصيل المفضلة *
                 </label>
                 <input
@@ -1443,6 +1670,17 @@ export function CourierPortalView({
                   onChange={(e) => setApplyNotes(e.target.value)}
                   placeholder="اكتب أوقات التفرغ المتاحة أو أي ملاحظات تود مشاركتها مع الإدارة..."
                   className="w-full text-sm px-3.5 py-2.5 bg-[#F8F9FA] border border-slate-200 rounded-xl focus:outline-none focus:border-[#C86D24] resize-none"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <NationalIdPhotoUploader
+                  frontImageUrl={applyIdFront}
+                  backImageUrl={applyIdBack}
+                  onChangeFront={setApplyIdFront}
+                  onChangeBack={setApplyIdBack}
+                  storageFolder="courier_ids"
+                  disabled={submittingApp}
                 />
               </div>
             </div>
@@ -1516,6 +1754,9 @@ export function CourierPortalView({
                   نطاق: {activeCourier.zone}
                 </span>
               )}
+              <span className="px-2.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-300/40 text-emerald-200 text-[11px] font-extrabold">
+                {activeCourierOwnershipMeta.shortLabelAr}
+              </span>
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-amber-400/20 border border-amber-300/40 text-[#FCD34D] text-[11px] font-bold">
                 <Star className="w-3.5 h-3.5 fill-[#FCD34D] text-[#FCD34D]" />
                 {ratingStats.count > 0 ? (
@@ -1528,7 +1769,7 @@ export function CourierPortalView({
               </span>
             </div>
             <p className="text-xs text-slate-300 mt-1">
-              استعرض الطلبات المُسندة إليك، تواصل مع العميل عبر واتساب أو الهاتف، وحدّث حالة التسليم مع كشف العهدة اليومي تلقائياً.
+              نظام حسابك الحالي: {activeCourierOwnershipMeta.labelAr} — مع تفصيل تلقائي للنقدي اللي في إيدك والمدفوع إنستا باي وفودافون كاش.
             </p>
           </div>
         </div>
@@ -1613,51 +1854,57 @@ export function CourierPortalView({
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>طلبات قيد التوصيل</span>
+            <span>قيد التوصيل / مُسلّم اليوم</span>
             <Truck className="w-4 h-4 text-[#C86D24]" />
           </div>
           <div className="font-mono-nums text-2xl font-extrabold text-[#13202C] mt-1">
-            {activeDeliveries.length}
+            {activeDeliveries.length + activeErrands.length}{' '}
+            <span className="text-sm font-bold text-emerald-700">
+              / {dailyCustody.totalTripsCount}
+            </span>
           </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">بانتظار التسليم للعملاء</div>
+          <div className="text-[11px] text-slate-500 mt-0.5">
+            نشط الآن / مُسلّم {selectedDateKey === todayKey ? 'اليوم' : selectedDateKey}
+          </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>مُسلّمة اليوم</span>
+        <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-4">
+          <div className="flex items-center justify-between text-xs text-emerald-900 font-bold">
+            <span>مبلغك الصافي ({activeCourierOwnershipMeta.courierPercent}%)</span>
             <CheckCircle2 className="w-4 h-4 text-emerald-600" />
           </div>
           <div className="font-mono-nums text-2xl font-extrabold text-emerald-700 mt-1">
-            {dailyCustody.dayDelivered.length}
+            {formatEGP(dailyCustody.courierNetTotal)}
           </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">
-            {selectedDateKey === todayKey ? 'خلال اليوم' : selectedDateKey}
+          <div className="text-[11px] text-emerald-800 mt-0.5">
+            من إجمالي مشاوير: {formatEGP(dailyCustody.totalTripFees)}
+          </div>
+        </div>
+
+        <div className="bg-rose-50/70 border border-rose-200 rounded-xl p-4">
+          <div className="flex items-center justify-between text-xs text-rose-900 font-bold">
+            <span>عمولة شركة سند ({activeCourierOwnershipMeta.companyPercent}%)</span>
+            <Banknote className="w-4 h-4 text-rose-600" />
+          </div>
+          <div className="font-mono-nums text-2xl font-extrabold text-rose-700 mt-1">
+            {formatEGP(dailyCustody.companyCommissionTotal)}
+          </div>
+          <div className="text-[11px] text-rose-800 mt-0.5">
+            نصيب الشركة من مشاوير اليوم
           </div>
         </div>
 
         <div className="bg-gradient-to-br from-[#13202C] to-[#1D3143] text-white rounded-xl p-4">
           <div className="flex items-center justify-between text-xs text-slate-300">
-            <span>عهدة الكاش للتوريد</span>
+            <span>النقدي (الكاش) اللي في إيدك</span>
             <Wallet className="w-4 h-4 text-[#F59E0B]" />
           </div>
           <div className="font-mono-nums text-2xl font-extrabold text-[#F59E0B] mt-1">
-            {formatEGP(dailyCustody.codTotalCollected)}
+            {formatEGP(dailyCustody.cashInHandTotal)}
           </div>
           <div className="text-[11px] text-slate-300 mt-0.5">
-            من {dailyCustody.codOrders.length} طلب دفع عند الاستلام
-          </div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>طلبات آجل / تقسيط</span>
-            <Banknote className="w-4 h-4 text-sky-600" />
-          </div>
-          <div className="font-mono-nums text-2xl font-extrabold text-[#13202C] mt-1">
-            {dailyCustody.deferredOrders.length}
-          </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">
-            بقيمة {formatEGP(dailyCustody.deferredTotal)} (بدون كاش)
+            إنستا باي: {formatEGP(dailyCustody.instapayTotal)} · فودافون كاش:{' '}
+            {formatEGP(dailyCustody.vodafoneCashTotal)}
           </div>
         </div>
 
@@ -1720,8 +1967,8 @@ export function CourierPortalView({
                 : 'bg-white border border-slate-200 text-slate-700 hover:border-[#C86D24]'
             }`}
           >
-            <Wallet className="w-4 h-4" />
-            <span>كشف العهدة اليومي</span>
+            <Wallet className="w-4 h-4 text-[#F59E0B]" />
+            <span>حساباتي ومشاويري والعمولات</span>
           </button>
           <button
             type="button"
@@ -1863,6 +2110,22 @@ export function CourierPortalView({
                           >
                             {statusMeta.label}
                           </span>
+                          {order.status !== 'delivered' &&
+                            order.status !== 'out_for_delivery' &&
+                            order.restaurantPrepStatus === 'ready_for_pickup' && (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-emerald-600 text-white text-[11px] font-extrabold">
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>الأوردر جاهز للاستلام في المطعم الآن ✓</span>
+                              </span>
+                            )}
+                          {order.status !== 'delivered' &&
+                            order.status !== 'out_for_delivery' &&
+                            order.restaurantPrepStatus === 'preparing' && (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-amber-100 text-[#9A4E12] border border-amber-300 text-[11px] font-bold">
+                                <Clock className="w-3 h-3" />
+                                <span>جاري تحضير الطعام بالمطعم ({order.restaurantPrepMinutes || 15} د)</span>
+                              </span>
+                            )}
                           {isUnreadDispatch && (() => {
                             const ackStatus = getCourierAcceptanceStatus(order, nowMs);
                             return (
@@ -2145,10 +2408,10 @@ export function CourierPortalView({
                             type="button"
                             disabled={busyOrderId === order.id}
                             onClick={() => handleStartDelivery(order)}
-                            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#C86D24] hover:bg-[#AE5D1D] text-white text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
+                            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#C86D24] hover:bg-[#AE5D1D] text-white text-xs font-extrabold transition-colors disabled:opacity-50 cursor-pointer shadow-xs"
                           >
                             <Truck className="w-4 h-4" />
-                            <span>تم استلام الأوردر من المحل (بدء التتبع والتوصيل)</span>
+                            <span>تم استلام الأوردر من المطعم وجاري التوصيل للعميل</span>
                           </button>
                         )}
                         {canDeliver &&
@@ -2426,31 +2689,68 @@ export function CourierPortalView({
         </div>
       )}
 
-      {/* TAB 2: DAILY CASH CUSTODY REPORT (كشف العهدة اليومي) */}
+      {/* TAB 2: DAILY CASH CUSTODY & EARNINGS REPORT (كشف العهدة والأرباح اليومي) */}
       {activeTab === 'custody' && (
-        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden space-y-0">
           <div className="p-5 border-b border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div>
-              <h2 className="font-display text-base sm:text-lg font-bold text-[#13202C]">
-                كشف العهدة اليومي — {activeCourier.name}
-              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-display text-base sm:text-lg font-bold text-[#13202C]">
+                  كشف الحساب والعهدة اليومي — {activeCourier.name}
+                </h2>
+                <span
+                  className={`px-2.5 py-0.5 rounded-md text-[11px] font-extrabold border ${activeCourierOwnershipMeta.badgeClass}`}
+                >
+                  {activeCourierOwnershipMeta.shortLabelAr}
+                </span>
+              </div>
               <p className="text-xs text-slate-500 mt-0.5">
-                {formatDateHeadingAr(selectedDateKey)} · تفصيل المبالغ النقدية المُحصّلة من العملاء للتوريد لخزينة سند
+                {earningsPeriod === 'all'
+                  ? 'ملخص جميع مشاويرك الكلية منذ البداية'
+                  : earningsPeriod === 'month'
+                    ? `ملخص شهر ${selectedDateKey.slice(0, 7)}`
+                    : formatDateHeadingAr(selectedDateKey)}{' '}
+                · تفصيل كل مشوار: حصّلت كام، صافيك كام ({activeCourierOwnershipMeta.courierPercent}%)، وعمولة الأبلكيشن ({activeCourierOwnershipMeta.companyPercent}%)
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 print:hidden">
-              <label className="inline-flex items-center gap-1.5 bg-[#F8F9FA] border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs">
-                <Calendar className="w-4 h-4 text-[#C86D24]" />
-                <input
-                  type="date"
-                  value={selectedDateKey}
-                  onChange={(e) => setSelectedDateKey(e.target.value)}
-                  className="bg-transparent font-mono-nums font-bold text-[#13202C] focus:outline-none cursor-pointer"
-                />
-              </label>
+              <div className="inline-flex items-center bg-[#F8F9FA] border border-slate-200 rounded-lg p-0.5 text-xs">
+                {(
+                  [
+                    ['day', 'اليوم'],
+                    ['month', 'هذا الشهر'],
+                    ['all', 'كل المشاوير'],
+                  ] as const
+                ).map(([pKey, pLabel]) => (
+                  <button
+                    key={pKey}
+                    type="button"
+                    onClick={() => setEarningsPeriod(pKey)}
+                    className={`px-2.5 py-1.5 rounded-md font-bold transition-colors cursor-pointer ${
+                      earningsPeriod === pKey
+                        ? 'bg-[#13202C] text-white'
+                        : 'text-slate-600 hover:text-[#13202C]'
+                    }`}
+                  >
+                    {pLabel}
+                  </button>
+                ))}
+              </div>
 
-              {selectedDateKey !== todayKey && (
+              {earningsPeriod !== 'all' && (
+                <label className="inline-flex items-center gap-1.5 bg-[#F8F9FA] border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs">
+                  <Calendar className="w-4 h-4 text-[#C86D24]" />
+                  <input
+                    type="date"
+                    value={selectedDateKey}
+                    onChange={(e) => setSelectedDateKey(e.target.value)}
+                    className="bg-transparent font-mono-nums font-bold text-[#13202C] focus:outline-none cursor-pointer"
+                  />
+                </label>
+              )}
+
+              {earningsPeriod === 'day' && selectedDateKey !== todayKey && (
                 <button
                   type="button"
                   onClick={() => setSelectedDateKey(todayKey)}
@@ -2481,36 +2781,136 @@ export function CourierPortalView({
             </div>
           </div>
 
-          {dailyCustody.dayDelivered.length === 0 ? (
+          {/* Payment Channels & Commission Split Summary Grid */}
+          <div className="p-4 sm:p-5 bg-[#F8F9FA] border-b border-slate-200 space-y-3">
+            {/* Row 1: Payment Channels Breakdown (Cash in hand, InstaPay, Vodafone Cash, Visa/Other/Deferred) */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="rounded-xl bg-[#13202C] text-white p-3.5">
+                <div className="text-[11px] text-slate-300 font-bold">النقدي (الكاش) اللي في إيدك</div>
+                <div className="font-mono-nums text-xl font-extrabold text-[#F59E0B] mt-0.5">
+                  {formatEGP(dailyCustody.cashInHandTotal)}
+                </div>
+                <div className="text-[10px] text-slate-300 mt-0.5">إجمالي الكاش المحصّل من العملاء</div>
+              </div>
+              <div className="rounded-xl bg-indigo-50 border border-indigo-200 p-3.5">
+                <div className="text-[11px] text-indigo-900 font-bold">المدفوع إنستا باي (InstaPay)</div>
+                <div className="font-mono-nums text-xl font-extrabold text-indigo-700 mt-0.5">
+                  {formatEGP(dailyCustody.instapayTotal)}
+                </div>
+                <div className="text-[10px] text-indigo-700 mt-0.5">مُحوّل مباشرة لحساب الشركة</div>
+              </div>
+              <div className="rounded-xl bg-rose-50 border border-rose-200 p-3.5">
+                <div className="text-[11px] text-rose-900 font-bold">المدفوع فودافون كاش</div>
+                <div className="font-mono-nums text-xl font-extrabold text-rose-700 mt-0.5">
+                  {formatEGP(dailyCustody.vodafoneCashTotal)}
+                </div>
+                <div className="text-[10px] text-rose-700 mt-0.5">
+                  محافظ أخرى/فيزا:{' '}
+                  <span className="font-mono-nums font-bold">
+                    {formatEGP(dailyCustody.otherWalletTotal + dailyCustody.visaTotal)}
+                  </span>
+                </div>
+              </div>
+              <div className="rounded-xl bg-white border border-slate-200 p-3.5">
+                <div className="text-[11px] text-slate-600 font-bold">آجل / خصم راتب</div>
+                <div className="font-mono-nums text-xl font-extrabold text-[#13202C] mt-0.5">
+                  {formatEGP(dailyCustody.deferredTotal)}
+                </div>
+                <div className="text-[10px] text-slate-500 mt-0.5">طلبات بدون تحصيل كاش</div>
+              </div>
+            </div>
+
+            {/* Row 2: Courier Net Share vs Sanad Company Commission */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="rounded-xl bg-emerald-50 border border-emerald-300 p-3.5">
+                <div className="text-[11px] text-emerald-900 font-bold">
+                  مبلغك الصافي اليوم ({activeCourierOwnershipMeta.courierPercent}% من المشاوير)
+                </div>
+                <div className="font-mono-nums text-xl font-extrabold text-emerald-700 mt-0.5">
+                  {formatEGP(dailyCustody.courierNetTotal)}
+                </div>
+                <div className="text-[10px] text-emerald-800 mt-0.5">
+                  من إجمالي أجور التوصيل والمشاوير: {formatEGP(dailyCustody.totalTripFees)}
+                </div>
+              </div>
+              <div className="rounded-xl bg-amber-50 border border-amber-300 p-3.5">
+                <div className="text-[11px] text-amber-900 font-bold">
+                  عمولة شركة سند ({activeCourierOwnershipMeta.companyPercent}% من المشاوير)
+                </div>
+                <div className="font-mono-nums text-xl font-extrabold text-rose-700 mt-0.5">
+                  {formatEGP(dailyCustody.companyCommissionTotal)}
+                </div>
+                <div className="text-[10px] text-amber-900 mt-0.5">
+                  {activeCourierOwnership === 'company_vehicle'
+                    ? 'معيّن على تروسيكل/مركبة الشركة (75% للشركة)'
+                    : 'صاحب الموتوسيكل/المركبة (25% للشركة)'}
+                </div>
+              </div>
+              <div className="rounded-xl bg-white border-2 border-[#13202C] p-3.5">
+                <div className="text-[11px] text-slate-600 font-bold">
+                  {dailyCustody.netCashDueToCompany >= 0
+                    ? 'صافي المطلوب توريده لشركة سند الآن'
+                    : 'صافي مستحقاتك عند شركة سند الآن'}
+                </div>
+                <div
+                  className={`font-mono-nums text-xl font-extrabold mt-0.5 ${
+                    dailyCustody.netCashDueToCompany >= 0 ? 'text-[#C86D24]' : 'text-emerald-700'
+                  }`}
+                >
+                  {formatEGP(Math.abs(dailyCustody.netCashDueToCompany))}
+                </div>
+                <div className="text-[10px] text-slate-500 mt-0.5">
+                  {dailyCustody.netCashDueToCompany >= 0
+                    ? 'النقدي اللي في إيدك مطروحاً منه صافيك من المشاوير'
+                    : 'لك هذا المبلغ عند الشركة لأن أغلب المشاوير مدفوعة إلكترونياً'}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {dailyCustody.totalTripsCount === 0 ? (
             <div className="p-10 text-center space-y-2">
               <Clock className="w-8 h-8 text-slate-300 mx-auto" />
               <div className="text-sm font-bold text-[#13202C]">
                 لا توجد تسليمات مسجلة في تاريخ {selectedDateKey}
               </div>
               <p className="text-xs text-slate-500">
-                بمجرد ضغط «تأكيد التسليم» على أي طلب، سيُضاف تلقائياً إلى كشف العهدة اليومي هنا.
+                بمجرد ضغط «تأكيد التسليم» على أي طلب أو مشوار «وصلي طلب»، ستظهر لك شاشة التسوية الفورية ويُضاف تلقائياً إلى كشف الحساب اليومي هنا.
               </p>
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-right border-collapse min-w-[660px]">
+              <table className="w-full text-right border-collapse min-w-[780px]">
                 <thead>
                   <tr className="bg-[#F8F9FA] border-b border-slate-200 text-xs font-semibold text-slate-600">
-                    <th className="py-3 px-4">رقم الطلب</th>
-                    <th className="py-3 px-3">وقت التسليم</th>
-                    <th className="py-3 px-3">العميل والشركة</th>
+                    <th className="py-3 px-4">الرقم / النوع</th>
+                    <th className="py-3 px-3">الوقت</th>
+                    <th className="py-3 px-3">العميل</th>
                     <th className="py-3 px-3">طريقة الدفع</th>
-                    <th className="py-3 px-3">إجمالي الطلب</th>
-                    <th className="py-3 px-4 text-left">الكاش المُحصّل (العهدة)</th>
+                    <th className="py-3 px-3">أجر المشوار</th>
+                    <th className="py-3 px-3">صافيك ({activeCourierOwnershipMeta.courierPercent}%)</th>
+                    <th className="py-3 px-3">عمولة سند ({activeCourierOwnershipMeta.companyPercent}%)</th>
+                    <th className="py-3 px-4 text-left">الكاش في يدك</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs">
                   {dailyCustody.dayDelivered.map((order) => {
-                    const isCod = order.paymentMethod === 'cod';
+                    const bucket = resolveCourierPaymentBucket(order.paymentMethod, order.transferChannel);
+                    const bucketMeta = COURIER_PAYMENT_BUCKET_LABELS[bucket];
+                    const split = calculateCourierTripSplit(
+                      order.codShippingFee ?? 0,
+                      activeCourierOwnership
+                    );
+                    const isCash = bucket === 'cash';
                     return (
-                      <tr key={order.id} className="hover:bg-slate-50/70">
-                        <td className="py-3 px-4 font-mono-nums font-bold text-[#13202C]">
-                          {order.orderNumber}
+                      <tr key={`ord-${order.id}`} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-4">
+                          <div className="font-mono-nums font-bold text-[#13202C]">
+                            {order.orderNumber}
+                          </div>
+                          <div className="text-[10px] text-slate-500">
+                            طلب متجر · إجمالي {formatEGP(order.finalTotal)}
+                          </div>
                         </td>
                         <td className="py-3 px-3 font-mono-nums text-slate-600">
                           {formatTimeAr(order.deliveredAt ?? order.updatedAt)}
@@ -2521,21 +2921,71 @@ export function CourierPortalView({
                         </td>
                         <td className="py-3 px-3">
                           <span
-                            className={`inline-block px-2 py-0.5 rounded text-[11px] font-bold ${
-                              isCod
-                                ? 'bg-amber-50 text-[#9A4E12] border border-amber-200'
-                                : 'bg-sky-50 text-sky-800 border border-sky-200'
-                            }`}
+                            className={`inline-block px-2 py-0.5 rounded text-[11px] font-bold border ${bucketMeta.badgeClass}`}
                           >
-                            {PAYMENT_METHOD_LABELS[order.paymentMethod]?.label}
+                            {bucketMeta.labelAr}
                           </span>
                         </td>
-                        <td className="py-3 px-3 font-mono-nums text-slate-700">
-                          {formatEGP(order.finalTotal)}
+                        <td className="py-3 px-3 font-mono-nums font-bold text-[#13202C]">
+                          {formatEGP(split.tripFeeEgp)}
+                        </td>
+                        <td className="py-3 px-3 font-mono-nums font-extrabold text-emerald-700">
+                          {formatEGP(split.courierNetEgp)}
+                        </td>
+                        <td className="py-3 px-3 font-mono-nums font-extrabold text-rose-700">
+                          {formatEGP(split.companyCommissionEgp)}
                         </td>
                         <td className="py-3 px-4 text-left font-mono-nums font-extrabold">
-                          {isCod ? (
+                          {isCash ? (
                             <span className="text-[#C86D24]">{formatEGP(order.finalTotal)}</span>
+                          ) : (
+                            <span className="text-slate-400">0 ج.م</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {dailyCustody.dayDeliveredErrands.map((errand) => {
+                    const bucket = resolveCourierPaymentBucket(errand.paymentMethod);
+                    const bucketMeta = COURIER_PAYMENT_BUCKET_LABELS[bucket];
+                    const errandFee =
+                      errand.finalCustomerFee > 0 ? errand.finalCustomerFee : errand.deliveryFeeBase || 0;
+                    const split = calculateCourierTripSplit(errandFee, activeCourierOwnership);
+                    const isCash = bucket === 'cash';
+                    return (
+                      <tr key={`err-${errand.id}`} className="hover:bg-amber-50/40">
+                        <td className="py-3 px-4">
+                          <div className="font-mono-nums font-bold text-[#13202C]">
+                            {errand.errandNumber}
+                          </div>
+                          <div className="text-[10px] font-bold text-[#C86D24]">مشوار «وصلي طلب»</div>
+                        </td>
+                        <td className="py-3 px-3 font-mono-nums text-slate-600">
+                          {formatTimeAr(errand.deliveredAt ?? errand.updatedAt)}
+                        </td>
+                        <td className="py-3 px-3">
+                          <div className="font-semibold text-[#13202C]">{errand.customerName}</div>
+                          <div className="text-[11px] text-slate-500">إلى: {errand.recipientName}</div>
+                        </td>
+                        <td className="py-3 px-3">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded text-[11px] font-bold border ${bucketMeta.badgeClass}`}
+                          >
+                            {bucketMeta.labelAr}
+                          </span>
+                        </td>
+                        <td className="py-3 px-3 font-mono-nums font-bold text-[#13202C]">
+                          {formatEGP(split.tripFeeEgp)}
+                        </td>
+                        <td className="py-3 px-3 font-mono-nums font-extrabold text-emerald-700">
+                          {formatEGP(split.courierNetEgp)}
+                        </td>
+                        <td className="py-3 px-3 font-mono-nums font-extrabold text-rose-700">
+                          {formatEGP(split.companyCommissionEgp)}
+                        </td>
+                        <td className="py-3 px-4 text-left font-mono-nums font-extrabold">
+                          {isCash ? (
+                            <span className="text-[#C86D24]">{formatEGP(errandFee)}</span>
                           ) : (
                             <span className="text-slate-400">0 ج.م</span>
                           )}
@@ -2547,14 +2997,19 @@ export function CourierPortalView({
                 <tfoot>
                   <tr className="border-t-2 border-slate-200 bg-[#F8F9FA] text-xs font-extrabold text-[#13202C]">
                     <td colSpan={4} className="py-3.5 px-4">
-                      إجمالي العهدة النقدية المطلوب توريدها ({dailyCustody.codOrders.length} طلب كاش من أصل{' '}
-                      {dailyCustody.dayDelivered.length} طلب مُسلّم)
+                      إجمالي اليوم ({dailyCustody.totalTripsCount} عملية توصيل مُسلّمة)
                     </td>
-                    <td className="py-3.5 px-3 font-mono-nums text-slate-600">
-                      {formatEGP(dailyCustody.codTotalCollected + dailyCustody.deferredTotal)}
+                    <td className="py-3.5 px-3 font-mono-nums">
+                      {formatEGP(dailyCustody.totalTripFees)}
+                    </td>
+                    <td className="py-3.5 px-3 font-mono-nums text-emerald-700">
+                      {formatEGP(dailyCustody.courierNetTotal)}
+                    </td>
+                    <td className="py-3.5 px-3 font-mono-nums text-rose-700">
+                      {formatEGP(dailyCustody.companyCommissionTotal)}
                     </td>
                     <td className="py-3.5 px-4 text-left font-mono-nums text-base text-[#C86D24]">
-                      {formatEGP(dailyCustody.codTotalCollected)}
+                      {formatEGP(dailyCustody.cashInHandTotal)}
                     </td>
                   </tr>
                 </tfoot>
@@ -2749,6 +3204,173 @@ export function CourierPortalView({
                 ))}
               </div>
             )}
+          </div>
+        </div>
+      )}
+      {/* Instant Post-Delivery Trip & Daily Settlement Summary Modal */}
+      {completedTripSummary && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="ملخص تسوية المشوار وحساب اليوم"
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-lg w-full max-h-[92vh] overflow-y-auto">
+            <div className="bg-gradient-to-l from-[#13202C] to-[#1D3244] text-white p-5 rounded-t-2xl space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-2 text-emerald-300 text-xs font-extrabold">
+                  <CheckCircle2 className="w-5 h-5" />
+                  <span>تم إنهاء المشوار وتحصيل الفلوس بنجاح ✓</span>
+                </div>
+                <span className="font-mono-nums text-xs font-bold bg-white/15 px-2.5 py-1 rounded-lg">
+                  {completedTripSummary.referenceNumber}
+                </span>
+              </div>
+              <h3 className="font-display text-lg font-extrabold">
+                ملخص حسابك الصافي وعمولة شركة سند
+              </h3>
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-300">
+                <span>العميل: {completedTripSummary.customerName}</span>
+                <span>•</span>
+                <span className="text-amber-300 font-bold">
+                  {completedTripSummary.ownershipLabelAr}
+                </span>
+              </div>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {/* This Trip Split */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-extrabold text-[#13202C]">تفاصيل هذا المشوار</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-bold border ${COURIER_PAYMENT_BUCKET_LABELS[completedTripSummary.paymentBucket].badgeClass}`}
+                  >
+                    {completedTripSummary.paymentLabelAr}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-2 text-center rounded-xl bg-slate-50 border border-slate-200 p-3">
+                  <div>
+                    <div className="text-[10px] text-slate-500 font-bold">أجر المشوار</div>
+                    <div className="font-mono-nums text-sm sm:text-base font-extrabold text-[#13202C]">
+                      {formatEGP(completedTripSummary.tripFeeEgp)}
+                    </div>
+                  </div>
+                  <div className="border-x border-slate-200 px-1">
+                    <div className="text-[10px] text-emerald-700 font-bold">
+                      مبلغك الصافي ({completedTripSummary.courierPercent}%)
+                    </div>
+                    <div className="font-mono-nums text-sm sm:text-base font-extrabold text-emerald-700">
+                      {formatEGP(completedTripSummary.courierNetEgp)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-rose-700 font-bold">
+                      عمولة سند ({completedTripSummary.companyPercent}%)
+                    </div>
+                    <div className="font-mono-nums text-sm sm:text-base font-extrabold text-rose-700">
+                      {formatEGP(completedTripSummary.companyCommissionEgp)}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Today's Running Payment Methods Breakdown (Cash in Hand vs InstaPay vs Vodafone Cash) */}
+              <div className="space-y-2">
+                <div className="text-xs font-extrabold text-[#13202C]">
+                  إجمالي حسابك اليوم حتى الآن ({dailyCustody.totalTripsCount} مشوار مُسلّم)
+                </div>
+                <div className="grid grid-cols-3 gap-2 text-center">
+                  <div className="rounded-xl bg-[#13202C] text-white p-3">
+                    <div className="text-[10px] text-slate-300 font-bold">النقدي في إيدك</div>
+                    <div className="font-mono-nums text-sm sm:text-base font-extrabold text-[#F59E0B] mt-0.5">
+                      {formatEGP(dailyCustody.cashInHandTotal)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-indigo-50 border border-indigo-200 p-3">
+                    <div className="text-[10px] text-indigo-900 font-bold">إنستا باي</div>
+                    <div className="font-mono-nums text-sm sm:text-base font-extrabold text-indigo-700 mt-0.5">
+                      {formatEGP(dailyCustody.instapayTotal)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-rose-50 border border-rose-200 p-3">
+                    <div className="text-[10px] text-rose-900 font-bold">فودافون كاش</div>
+                    <div className="font-mono-nums text-sm sm:text-base font-extrabold text-rose-700 mt-0.5">
+                      {formatEGP(dailyCustody.vodafoneCashTotal)}
+                    </div>
+                  </div>
+                </div>
+
+                {(dailyCustody.otherWalletTotal > 0 ||
+                  dailyCustody.visaTotal > 0 ||
+                  dailyCustody.deferredTotal > 0) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-[11px] text-slate-600 font-bold">
+                    {dailyCustody.otherWalletTotal > 0 && (
+                      <span>محافظ أخرى: {formatEGP(dailyCustody.otherWalletTotal)}</span>
+                    )}
+                    {dailyCustody.visaTotal > 0 && (
+                      <span>فيزا: {formatEGP(dailyCustody.visaTotal)}</span>
+                    )}
+                    {dailyCustody.deferredTotal > 0 && (
+                      <span>آجل/راتب: {formatEGP(dailyCustody.deferredTotal)}</span>
+                    )}
+                  </div>
+                )}
+
+                <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-3.5 space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-emerald-900">
+                      إجمالي صافي أرباحك اليوم ({activeCourierOwnershipMeta.courierPercent}%):
+                    </span>
+                    <span className="font-mono-nums font-extrabold text-emerald-700">
+                      {formatEGP(dailyCustody.courierNetTotal)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-rose-900">
+                      إجمالي عمولة شركة سند اليوم ({activeCourierOwnershipMeta.companyPercent}%):
+                    </span>
+                    <span className="font-mono-nums font-extrabold text-rose-700">
+                      {formatEGP(dailyCustody.companyCommissionTotal)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between pt-1.5 border-t border-amber-200">
+                    <span className="font-extrabold text-[#13202C]">
+                      {dailyCustody.netCashDueToCompany >= 0
+                        ? 'المطلوب توريده للشركة الآن (بعد خصم صافيك):'
+                        : 'المستحق لك عند شركة سند الآن:'}
+                    </span>
+                    <span
+                      className={`font-mono-nums text-base font-extrabold ${
+                        dailyCustody.netCashDueToCompany >= 0 ? 'text-[#C86D24]' : 'text-emerald-700'
+                      }`}
+                    >
+                      {formatEGP(Math.abs(dailyCustody.netCashDueToCompany))}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCompletedTripSummary(null);
+                    setActiveTab('custody');
+                  }}
+                  className="flex-1 py-2.5 px-4 rounded-xl bg-[#13202C] hover:bg-[#1E3346] text-white text-xs font-extrabold cursor-pointer transition-colors"
+                >
+                  عرض كشف الحساب والعهدة الكامل
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCompletedTripSummary(null)}
+                  className="py-2.5 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer transition-colors"
+                >
+                  تم ✓
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

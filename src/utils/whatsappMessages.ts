@@ -9,7 +9,7 @@ import {
   ROADSIDE_SERVICE_META,
   RoadsideRequest,
 } from '../types';
-import { formatEGP } from './pricing';
+import { formatEGP, formatEGPExact } from './pricing';
 import { getOrderPickupGroups } from './orderPickupSources';
 
 /**
@@ -184,6 +184,29 @@ export function buildMerchantSettlementWhatsAppMessage(params: {
  */
 export function buildMerchantOrderWhatsAppMessage(order: MerchantOrder): string {
   const statusMeta = ORDER_STATUS_META[order.orderStatus] || ORDER_STATUS_META.pending;
+  const itemsGross =
+    Math.round(
+      order.items.reduce((sum, it) => sum + (Number(it.basePrice) || 0) * Math.max(1, it.quantity), 0) * 100
+    ) / 100;
+  const commPct =
+    typeof order.appCommissionPercent === 'number' && order.appCommissionPercent >= 0 && order.appCommissionPercent <= 50
+      ? order.appCommissionPercent
+      : 5;
+  const grossVal =
+    typeof order.grossOrderTotal === 'number' && order.grossOrderTotal > 0
+      ? Math.round(order.grossOrderTotal * 100) / 100
+      : itemsGross > 0
+        ? itemsGross
+        : Math.round(order.merchantCostTotal * 100) / 100;
+  const commVal =
+    typeof order.appCommissionAmount === 'number' && order.appCommissionAmount >= 0
+      ? Math.round(order.appCommissionAmount * 100) / 100
+      : Math.round(grossVal * (commPct / 100) * 100) / 100;
+  const netVal =
+    typeof order.grossOrderTotal === 'number' && order.grossOrderTotal > 0
+      ? Math.round(order.merchantCostTotal * 100) / 100
+      : Math.max(0, Math.round((grossVal - commVal) * 100) / 100);
+
   const itemsLines = order.items
     .map((it) => {
       const extras: string[] = [];
@@ -192,7 +215,8 @@ export function buildMerchantOrderWhatsAppMessage(order: MerchantOrder): string 
         extras.push(`إضافات: ${it.selectedAddons.join('، ')}`);
       }
       const suffix = extras.length > 0 ? ` [${extras.join(' | ')}]` : '';
-      return `• ${it.name}${suffix} (${it.unitLabel}) × ${it.quantity} = ${formatEGP(it.lineCostTotal)}`;
+      const lineGross = Math.round((Number(it.basePrice) || 0) * Math.max(1, it.quantity) * 100) / 100;
+      return `• ${it.name}${suffix} (${it.unitLabel}) × ${it.quantity} = ${formatEGPExact(lineGross)}`;
     })
     .join('\n');
 
@@ -205,7 +229,9 @@ export function buildMerchantOrderWhatsAppMessage(order: MerchantOrder): string 
     `📦 *الأصناف المطلوبة (${order.totalUnits} قطعة):*`,
     itemsLines,
     '',
-    `💰 *التكلفة المستحقة لك:* ${formatEGP(order.merchantCostTotal)}`,
+    `🧾 *إجمالي الأصناف (سعر المنيو):* ${formatEGPExact(grossVal)}`,
+    `🏷️ *عمولة سند (${commPct}%):* - ${formatEGPExact(commVal)}`,
+    `💰 *صافي المستحق لك (${100 - commPct}%):* ${formatEGPExact(netVal)}`,
     `💳 *حالة التسوية:* ${order.payoutStatus === 'paid' ? 'تمت التسوية ✓' : 'مستحق للدفع'}`,
     '',
     'يرجى تجهيز الأصناف لتسليمها لمندوب سند.',

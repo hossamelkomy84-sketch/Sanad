@@ -45,7 +45,78 @@ export const MATROUH_CAR_PRICING = {
   baseCordonFareEgp: 60,
   cordonRadiusKm: 2,
   extraPerKmEgp: 15,
+  companyCommissionPercent: 10,
 } as const;
+
+export interface SanadCarCommissionBreakdown {
+  totalFareEgp: number;
+  commissionPercent: number;
+  commissionAmountEgp: number;
+  driverNetEgp: number;
+}
+
+/**
+ * Computes Sanad company's commission (default 10%) deducted from a local Matrouh ride fare,
+ * guaranteeing commissionAmountEgp + driverNetEgp === totalFareEgp with no rounding drift.
+ * Example: 60 EGP fare -> 6 EGP Sanad commission (10%), 54 EGP driver net.
+ */
+export function calculateSanadCarCommission(
+  totalFareEgp: number,
+  commissionPercent: number = MATROUH_CAR_PRICING.companyCommissionPercent
+): SanadCarCommissionBreakdown {
+  const safeFare =
+    Number.isFinite(totalFareEgp) && totalFareEgp > 0 ? Math.round(totalFareEgp) : 0;
+  const safePct =
+    Number.isFinite(commissionPercent) && commissionPercent >= 0 && commissionPercent <= 50
+      ? commissionPercent
+      : MATROUH_CAR_PRICING.companyCommissionPercent;
+  const commissionAmountEgp = Math.round((safeFare * safePct) / 100);
+  const driverNetEgp = Math.max(0, safeFare - commissionAmountEgp);
+  return {
+    totalFareEgp: safeFare,
+    commissionPercent: safePct,
+    commissionAmountEgp,
+    driverNetEgp,
+  };
+}
+
+/**
+ * Resolves commission breakdown for any CarRide (including older rides created before
+ * commission fields were persisted on the ride document).
+ */
+export function resolveCarRideCommission(ride: {
+  totalFareEgp?: number;
+  companyCommissionPercent?: number;
+  companyCommissionEgp?: number;
+  driverNetEgp?: number;
+}): SanadCarCommissionBreakdown {
+  const safeFare =
+    typeof ride.totalFareEgp === 'number' && Number.isFinite(ride.totalFareEgp)
+      ? Math.round(ride.totalFareEgp)
+      : 0;
+  const pct =
+    typeof ride.companyCommissionPercent === 'number' &&
+    Number.isFinite(ride.companyCommissionPercent) &&
+    ride.companyCommissionPercent >= 0
+      ? ride.companyCommissionPercent
+      : MATROUH_CAR_PRICING.companyCommissionPercent;
+  if (
+    typeof ride.companyCommissionEgp === 'number' &&
+    Number.isFinite(ride.companyCommissionEgp) &&
+    ride.companyCommissionEgp >= 0 &&
+    typeof ride.driverNetEgp === 'number' &&
+    Number.isFinite(ride.driverNetEgp) &&
+    ride.driverNetEgp >= 0
+  ) {
+    return {
+      totalFareEgp: safeFare,
+      commissionPercent: pct,
+      commissionAmountEgp: Math.round(ride.companyCommissionEgp),
+      driverNetEgp: Math.round(ride.driverNetEgp),
+    };
+  }
+  return calculateSanadCarCommission(safeFare, pct);
+}
 
 export function isInsideMatrouhGovernorate(lat: number, lng: number): boolean {
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;

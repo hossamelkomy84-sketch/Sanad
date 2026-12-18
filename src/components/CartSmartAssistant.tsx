@@ -286,7 +286,7 @@ export function CartSmartAssistant({
               category: item.product.category,
               categoryName: getCategoryName(item.product.category),
               unitLabel: item.selectedUnitLabel || item.product.unitLabel,
-              priceEgp: calculateFinalUnitPrice(item.product.basePrice, paymentMethod),
+              priceEgp: calculateFinalUnitPrice(item.product.basePrice, paymentMethod, item.product.category),
               quantity: item.quantity,
             })),
             candidateProducts: candidates.map((p) => ({
@@ -295,7 +295,7 @@ export function CartSmartAssistant({
               category: p.category,
               categoryName: getCategoryName(p.category),
               unitLabel: p.unitLabel,
-              priceEgp: calculateFinalUnitPrice(p.basePrice, paymentMethod),
+              priceEgp: calculateFinalUnitPrice(p.basePrice, paymentMethod, p.category),
               isOffer: Boolean(p.isOnOffer),
             })),
           }),
@@ -384,7 +384,7 @@ export function CartSmartAssistant({
           ...s,
           product,
           alreadyInCart: cartIds.has(product.id),
-          finalPrice: calculateFinalUnitPrice(product.basePrice, paymentMethod),
+          finalPrice: calculateFinalUnitPrice(product.basePrice, paymentMethod, product.category),
         };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);

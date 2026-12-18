@@ -29,37 +29,28 @@ export interface RevolvingCreditSummary {
 
 export interface ResolvedCreditLimit {
   totalLimit: number;
-  source: 'employee' | 'company' | 'default';
+  source: 'employee' | 'company' | 'default' | 'none';
 }
 
 /**
- * Resolves the employee's effective revolving credit limit:
- * 1. Individual limit explicitly set by Supervisor / Owner on `users/{uid}.customCreditLimitEgp`
- * 2. Individual limit explicitly set by Supervisor / Owner / HR on `employeeVerification`
- * 3. Otherwise the company's configured credit limit (`companyLimits`)
- * 4. Otherwise the default 5,000 EGP limit
+ * Resolves the user's effective revolving credit limit:
+ * - Credit limit is disabled (0 EGP) for ALL supervisors and verified employees
+ *   until explicitly granted by the Site Owner.
+ * 1. Explicit limit set by the Site Owner on `users/{uid}.customCreditLimitEgp`
+ *    (0 means explicitly revoked/cancelled; >= 500 grants that limit).
+ * 2. Otherwise explicit owner-granted limit on `employeeVerification.approvedCreditLimitEgp` (>= 500).
+ * 3. Otherwise 0 EGP (no credit limit until granted by the Site Owner).
  */
 export function resolveEffectiveCreditLimit(
-  employeeVerification?: Pick<EmployeeVerification, 'approvedCreditLimitEgp'> | null,
-  companyLimitEgp?: number | null,
+  _employeeVerification?: Pick<EmployeeVerification, 'approvedCreditLimitEgp'> | null,
+  _companyLimitEgp?: number | null,
   userProfile?: Pick<UserProfile, 'customCreditLimitEgp'> | null
 ): ResolvedCreditLimit {
   const userCustom = userProfile?.customCreditLimitEgp;
   if (typeof userCustom === 'number' && Number.isFinite(userCustom) && userCustom >= 500) {
     return { totalLimit: Math.round(userCustom), source: 'employee' };
   }
-  const individual = employeeVerification?.approvedCreditLimitEgp;
-  if (typeof individual === 'number' && Number.isFinite(individual) && individual >= 500) {
-    return { totalLimit: Math.round(individual), source: 'employee' };
-  }
-  if (
-    typeof companyLimitEgp === 'number' &&
-    Number.isFinite(companyLimitEgp) &&
-    companyLimitEgp >= 500
-  ) {
-    return { totalLimit: Math.round(companyLimitEgp), source: 'company' };
-  }
-  return { totalLimit: DEFAULT_MONTHLY_CREDIT_LIMIT_EGP, source: 'default' };
+  return { totalLimit: 0, source: 'none' };
 }
 
 /**

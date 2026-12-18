@@ -28,18 +28,22 @@ import {
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   COURIER_LEAVE_TYPE_LABELS,
+  COURIER_OWNERSHIP_META,
   COURIER_VEHICLE_LABELS,
   Courier,
   CourierHrAdjustment,
   CourierHrAdjustmentType,
   CourierLeaveRequest,
+  CourierVehicleOwnership,
   CourierVehicleType,
   emailToId,
   ErrandDelivery,
   Order,
+  resolveCourierOwnership,
 } from '../types';
 import { formatEGP } from '../utils/pricing';
 import { buildWhatsAppUrl } from '../utils/whatsappMessages';
+import { NationalIdPhotoPreview } from './NationalIdPhotoUploader';
 
 function formatDateTimeAr(ts: unknown): string {
   const d =
@@ -201,6 +205,28 @@ export function DeliveryTrackingPanel({
     }
   }
 
+  async function toggleCourierOwnership(c: Courier) {
+    const current = resolveCourierOwnership(c.vehicleOwnership);
+    const next: CourierVehicleOwnership =
+      current === 'company_vehicle' ? 'own_vehicle' : 'company_vehicle';
+    setBusyId(c.id);
+    try {
+      await updateDoc(doc(db, 'couriers', c.id), {
+        vehicleOwnership: next,
+        updatedAt: serverTimestamp(),
+      });
+      const meta = COURIER_OWNERSHIP_META[next];
+      onFeedback(
+        `تم تحديث نظام محاسبة «${c.name}» إلى: ${meta.shortLabelAr} (${meta.courierPercent}% للمندوب / ${meta.companyPercent}% لسند) ✓`
+      );
+    } catch (err) {
+      onError('تعذر تحديث نظام ملكية المركبة حالياً.');
+      handleFirestoreError(err, OperationType.UPDATE, `couriers/${c.id}`);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   return (
     <div className="space-y-4">
       <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -324,6 +350,21 @@ export function DeliveryTrackingPanel({
                           {COURIER_VEHICLE_LABELS[courier.vehicleType] || courier.vehicleType}
                         </span>
                       )}
+                      {(() => {
+                        const own = resolveCourierOwnership(courier.vehicleOwnership);
+                        const meta = COURIER_OWNERSHIP_META[own];
+                        return (
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                              own === 'company_vehicle'
+                                ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            }`}
+                          >
+                            {meta.shortLabelAr} ({meta.courierPercent}% / {meta.companyPercent}%)
+                          </span>
+                        );
+                      })()}
                     </div>
 
                     <div className="text-xs text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -345,20 +386,37 @@ export function DeliveryTrackingPanel({
                         <span>نطاق التغطية: {courier.zone}</span>
                       </div>
                     )}
+                    <NationalIdPhotoPreview
+                      frontImageUrl={courier.idCardFrontImageUrl}
+                      backImageUrl={courier.idCardBackImageUrl}
+                      holderName={courier.name}
+                    />
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={busyId === courier.id}
-                    onClick={() => void toggleCourierActive(courier)}
-                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors shrink-0 cursor-pointer disabled:opacity-50 ${
-                      courier.active
-                        ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
-                        : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
-                    }`}
-                  >
-                    {courier.active ? 'إيقاف مؤقت' : 'تفعيل الحساب'}
-                  </button>
+                  <div className="flex flex-col items-end gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={busyId === courier.id}
+                      onClick={() => void toggleCourierActive(courier)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer disabled:opacity-50 ${
+                        courier.active
+                          ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                          : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                      }`}
+                    >
+                      {courier.active ? 'إيقاف مؤقت' : 'تفعيل الحساب'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyId === courier.id}
+                      onClick={() => void toggleCourierOwnership(courier)}
+                      className="px-2.5 py-1 rounded-lg text-[10px] font-bold border bg-slate-50 text-[#13202C] border-slate-200 hover:border-[#C86D24] hover:text-[#C86D24] transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      {resolveCourierOwnership(courier.vehicleOwnership) === 'company_vehicle'
+                        ? 'تحويل لمركبة خاصة (75%)'
+                        : 'تحويل لتروسيكل الشركة (25%)'}
+                    </button>
+                  </div>
                 </div>
 
                 {/* Live Workload & Performance Stats */}
@@ -469,6 +527,7 @@ export function DeliveryCourierApplicationsPanel({
   const [newPhone, setNewPhone] = useState('');
   const [newZone, setNewZone] = useState('');
   const [newVehicle, setNewVehicle] = useState<CourierVehicleType>('motorcycle');
+  const [newOwnership, setNewOwnership] = useState<CourierVehicleOwnership>('own_vehicle');
   const [adding, setAdding] = useState(false);
 
   const pendingApps = useMemo(
@@ -515,6 +574,7 @@ export function DeliveryCourierApplicationsPanel({
         phone: cleanPhone.slice(0, 25),
         zone: (newZone.trim() || 'مرسى مطروح').slice(0, 160),
         vehicleType: newVehicle,
+        vehicleOwnership: newOwnership,
         notes: 'مُضاف مباشرة من مشرف قسم الدليفري',
         status: 'approved',
         active: true,
@@ -564,11 +624,28 @@ export function DeliveryCourierApplicationsPanel({
                     <span className="font-display text-sm font-extrabold text-[#13202C]">
                       {req.name}
                     </span>
-                    {req.vehicleType && (
-                      <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-white text-[#9A4E12] border border-amber-200">
-                        {COURIER_VEHICLE_LABELS[req.vehicleType] || req.vehicleType}
-                      </span>
-                    )}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {req.vehicleType && (
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-white text-[#9A4E12] border border-amber-200">
+                          {COURIER_VEHICLE_LABELS[req.vehicleType] || req.vehicleType}
+                        </span>
+                      )}
+                      {(() => {
+                        const own = resolveCourierOwnership(req.vehicleOwnership);
+                        const meta = COURIER_OWNERSHIP_META[own];
+                        return (
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                              own === 'company_vehicle'
+                                ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            }`}
+                          >
+                            {meta.shortLabelAr} ({meta.courierPercent}% / {meta.companyPercent}%)
+                          </span>
+                        );
+                      })()}
+                    </div>
                   </div>
                   <div className="text-xs text-slate-700 flex flex-wrap gap-x-3 gap-y-1">
                     <a href={`tel:${req.phone}`} dir="ltr" className="font-mono-nums font-bold">
@@ -588,6 +665,11 @@ export function DeliveryCourierApplicationsPanel({
                       {req.notes}
                     </p>
                   )}
+                  <NationalIdPhotoPreview
+                    frontImageUrl={req.idCardFrontImageUrl}
+                    backImageUrl={req.idCardBackImageUrl}
+                    holderName={req.name}
+                  />
                 </div>
 
                 <div className="flex items-center gap-2 pt-2 border-t border-amber-200/60">
@@ -627,7 +709,7 @@ export function DeliveryCourierApplicationsPanel({
             تسجيل مندوب توصيل جديد مباشرة
           </h3>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
           <input
             type="text"
             required
@@ -671,6 +753,14 @@ export function DeliveryCourierApplicationsPanel({
                 {COURIER_VEHICLE_LABELS[v]}
               </option>
             ))}
+          </select>
+          <select
+            value={newOwnership}
+            onChange={(e) => setNewOwnership(e.target.value as CourierVehicleOwnership)}
+            className="text-xs px-3 py-2.5 bg-[#F8F9FA] border border-slate-200 rounded-lg focus:outline-none focus:border-[#C86D24]"
+          >
+            <option value="own_vehicle">صاحب مركبة خاصة (75% للمندوب / 25% لسند)</option>
+            <option value="company_vehicle">تروسيكل/مركبة الشركة (25% للمندوب / 75% لسند)</option>
           </select>
         </div>
         <div className="flex justify-end">

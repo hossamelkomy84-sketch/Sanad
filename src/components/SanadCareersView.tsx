@@ -1117,6 +1117,15 @@ export function SanadCareersView({
                       )}
                     </div>
 
+                    {app.autoLinkedLabel && (
+                      <div className="rounded-xl bg-emerald-50 border border-emerald-300 px-3.5 py-2.5 flex items-center gap-2 text-xs font-extrabold text-emerald-900">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                        <span>
+                          تم ربط وتفعيل حسابك تلقائياً في «{app.autoLinkedLabel}» — يمكنك الآن الدخول إلى بوابتك واستقبال الطلبات مباشرة.
+                        </span>
+                      </div>
+                    )}
+
                     {app.ownerReply ? (
                       <div className="rounded-xl bg-[#13202C] text-white p-3.5 space-y-1">
                         <div className="flex items-center gap-1.5 text-xs font-extrabold text-amber-300">

@@ -10,8 +10,19 @@ export interface StoredBiometricCredential {
 export interface LastAuthHint {
   email?: string;
   phone?: string;
+  detailedAddress?: string;
   displayName?: string;
   provider?: 'google' | 'password' | 'phone';
+}
+
+export function isUserProfileComplete(
+  profile: { fullName?: string; phone?: string; detailedAddress?: string } | null | undefined
+): boolean {
+  if (!profile) return false;
+  const cleanName = (profile.fullName || '').trim();
+  const phoneDigits = (profile.phone || '').replace(/\D/g, '');
+  const cleanAddress = (profile.detailedAddress || '').trim();
+  return cleanName.length >= 2 && phoneDigits.length >= 8 && cleanAddress.length >= 5;
 }
 
 const AUTO_LOGIN_KEY = 'sanad_auto_login_v1';
@@ -40,7 +51,7 @@ export function setAutoLoginEnabled(enabled: boolean): void {
   }
 }
 
-// --- Last Known Email & Phone Hint (for Forgot Password Email / SMS Recovery) ---
+// --- Last Known Email, Phone & Address Hint ---
 
 export function getLastAuthHint(): LastAuthHint {
   try {
@@ -52,6 +63,8 @@ export function getLastAuthHint(): LastAuthHint {
       return {
         email: typeof obj.email === 'string' ? obj.email : undefined,
         phone: typeof obj.phone === 'string' ? obj.phone : undefined,
+        detailedAddress:
+          typeof obj.detailedAddress === 'string' ? obj.detailedAddress : undefined,
         displayName: typeof obj.displayName === 'string' ? obj.displayName : undefined,
         provider:
           obj.provider === 'google' || obj.provider === 'password' || obj.provider === 'phone'
@@ -71,6 +84,10 @@ export function saveLastAuthHint(patch: Partial<LastAuthHint>): void {
     const next: LastAuthHint = {
       email: patch.email !== undefined ? patch.email.trim() : prev.email,
       phone: patch.phone !== undefined ? patch.phone.trim() : prev.phone,
+      detailedAddress:
+        patch.detailedAddress !== undefined
+          ? patch.detailedAddress.trim()
+          : prev.detailedAddress,
       displayName: patch.displayName !== undefined ? patch.displayName.trim() : prev.displayName,
       provider: patch.provider !== undefined ? patch.provider : prev.provider,
     };

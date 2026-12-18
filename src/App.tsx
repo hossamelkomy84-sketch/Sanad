@@ -49,7 +49,8 @@ import {
 } from './utils/appRouting';
 import { AppStatusBanners, GmpQuotaBanner, GuestLoginPromptModal } from './components/AppStatusBanners';
 import { RainWeatherBanner, RainWeatherOverlay } from './components/RainWeatherOverlay';
-import { calculateCartFinancials, calculateFinalUnitPrice, formatEGP } from './utils/pricing';
+import { ChristmasFestiveBanner, ChristmasFestiveOverlay } from './components/ChristmasFestiveOverlay';
+import { calculateCartFinancials, calculateFinalUnitPrice, formatEGP, formatEGPExact } from './utils/pricing';
 import { FEATURE_FLAGS } from './utils/featureFlags';
 import {
   cancelNativeExitConfirm,
@@ -238,9 +239,12 @@ import {
   sendTestMobileOfferNotification,
   setupDefaultMobileNotifications,
   showAbandonedCartNotification,
+  showCarIntercityCustomerStatusNotification,
   showClinicBookingConfirmedNotification,
   showClinicBookingRequestNotification,
   showCourierAssignedOrderNotification,
+  showCraftsmanCustomerStatusNotification,
+  showErrandCustomerStatusNotification,
   showEscalatedVerificationToOwnerNotification,
   showGameyaStatusUpdateNotification,
   showMerchantNewOrderNotification,
@@ -263,6 +267,8 @@ import {
   showNewLostFoundClaimNotification,
   showNewMerchantRequestNotification,
   showNewOrderSupervisorNotification,
+  showRestaurantNoResponseSupervisorNotification,
+  showRoadsideCustomerStatusNotification,
   showNewSupportThreadNotification,
   showNewVerificationRequestNotification,
   showNewWaterTankerRequestNotification,
@@ -277,6 +283,26 @@ import {
   syncBackgroundNotificationStateToSW,
   VerificationStatusNotificationItem,
 } from './utils/mobileNotifications';
+import { ServiceProgressMapStepper } from './components/ServiceProgressMapStepper';
+import {
+  resolveApartmentJourney,
+  resolveCarIntercityJourney,
+  resolveCleaningJourney,
+  resolveCraftsmanJourney,
+  resolveErrandJourney,
+  resolveHomeCareJourney,
+  resolveLaundryJourney,
+  resolveOrderJourney,
+  resolveRoadsideJourney,
+  resolveWaterTankerJourney,
+} from './utils/serviceProgressMap';
+import {
+  buildRestaurantFollowUpWhatsAppMessage,
+  formatMinutesAr,
+  getRestaurantNoResponseStatus,
+  RestaurantNoResponseStatus,
+} from './utils/deliverySla';
+import { buildWhatsAppUrl } from './utils/whatsappMessages';
 import {
   AbandonedCartMeta,
   buildCartSignature,
@@ -315,6 +341,7 @@ import {
   getAutoLoginEnabled,
   getStoredBiometricCredential,
   isBiometricSessionUnlocked,
+  isUserProfileComplete,
   saveLastAuthHint,
   setBiometricSessionUnlocked,
 } from './utils/biometricAuth';
@@ -330,6 +357,7 @@ import {
 } from './utils/accountSecurity';
 import { useLoyaltyPoints } from './hooks/useLoyaltyPoints';
 import { lazyWithRetry } from './utils/lazyWithRetry';
+import { SanadAnimatedLoader } from './components/SanadAnimatedLoader';
 
 // Code-split secondary pages & heavy modals with automatic chunk-load recovery after PWA updates
 const CustomerAuthView = lazyWithRetry(() =>
@@ -564,9 +592,8 @@ const SupervisorRealtimeAlertEngine = lazyWithRetry(() =>
 
 function PageSuspenseFallback() {
   return (
-    <div className="max-w-3xl mx-auto my-10 bg-white border border-slate-200 rounded-2xl p-8 flex flex-col items-center justify-center gap-3 text-center shadow-xs">
-      <div className="w-8 h-8 rounded-full border-2 border-slate-200 border-t-[#C86D24] animate-spin" />
-      <p className="text-xs font-semibold text-slate-600">جاري تحميل الصفحة...</p>
+    <div className="max-w-3xl mx-auto my-8 bg-white/90 border border-slate-200/80 rounded-2xl shadow-xs">
+      <SanadAnimatedLoader compact />
     </div>
   );
 }
@@ -717,7 +744,10 @@ function SanadStoreApp() {
   );
   const [guestBrowsing, setGuestBrowsing] = useState<boolean>(() => {
     try {
-      return window.sessionStorage.getItem(GUEST_BROWSING_SESSION_KEY) === '1';
+      return (
+        window.sessionStorage.getItem(GUEST_BROWSING_SESSION_KEY) === '1' ||
+        window.localStorage.getItem(GUEST_BROWSING_SESSION_KEY) === '1'
+      );
     } catch {
       return false;
     }
@@ -1246,6 +1276,7 @@ function SanadStoreApp() {
   );
   const [welcomeToast, setWelcomeToast] = useState<SavedWelcomeNotification | null>(null);
   const knownOrderStatusesRef = useRef<Map<string, OrderStatus> | null>(null);
+  const knownOrderStageSigsRef = useRef<Map<string, string> | null>(null);
 
   // Sanad Gameya Real-Time Requests (Owner/Supervisors) & Approval Alerts (Customers)
   const [pendingGameyaRequests, setPendingGameyaRequests] = useState<GameyaSubscription[]>([]);
@@ -1321,7 +1352,13 @@ function SanadStoreApp() {
   const [liveNewOrderSupervisorToast, setLiveNewOrderSupervisorToast] = useState<Order | null>(
     null
   );
+  const [liveRestaurantNoResponseToast, setLiveRestaurantNoResponseToast] = useState<{
+    order: Order;
+    info: RestaurantNoResponseStatus;
+    merchantPhone?: string;
+  } | null>(null);
   const knownPendingOrderIdsRef = useRef<Set<string> | null>(null);
+  const alertedRestaurantNoResponseIdsRef = useRef<Set<string>>(new Set());
 
   const [pendingMerchantRequests, setPendingMerchantRequests] = useState<Merchant[]>([]);
   const [liveMerchantSupervisorToast, setLiveMerchantSupervisorToast] = useState<Merchant | null>(
@@ -1389,6 +1426,11 @@ function SanadStoreApp() {
     selectedMerchantId,
     onlyOffers,
     initialGroupCode,
+    openWaterDriverPortal: activePage === 'sanad_water' && sanadWaterInitialTab === 'driver_portal',
+    isContentReady:
+      !showSplash &&
+      authReady &&
+      (guestBrowsing || (loginGatePassed && Boolean(firebaseUser) && !biometricLocked)),
     lang,
     isEn,
     isApprovedMerchant: myMerchant?.status === 'approved',
@@ -1474,6 +1516,7 @@ function SanadStoreApp() {
       setGuestAuthPromptAction(null);
       try {
         window.sessionStorage.removeItem(GUEST_BROWSING_SESSION_KEY);
+        window.localStorage.removeItem(GUEST_BROWSING_SESSION_KEY);
       } catch {
         // Ignore storage errors
       }
@@ -1509,6 +1552,7 @@ function SanadStoreApp() {
             saveLastAuthHint({
               email: prof.email || user.email || undefined,
               phone: prof.phone || user.phoneNumber || undefined,
+              detailedAddress: prof.detailedAddress || undefined,
               displayName: prof.fullName || user.displayName || undefined,
             });
           } else {
@@ -1563,7 +1607,23 @@ function SanadStoreApp() {
     };
   }, []);
 
-  // 1a. Keep auto-login & biometric unlock synced once profile loads
+  // 1a. Keep auto-login, biometric unlock, and mandatory phone/address gate synced once profile loads
+  const isSignedInAccountVerified = Boolean(
+    firebaseUser &&
+      (firebaseUser.emailVerified ||
+        (firebaseUser.phoneNumber && firebaseUser.phoneNumber.length >= 8))
+  );
+  const needsMandatoryContactProfile = Boolean(
+    authReady &&
+      firebaseUser &&
+      profileLoaded &&
+      supervisorChecked &&
+      isSignedInAccountVerified &&
+      !isSiteOwner &&
+      !isSupervisor &&
+      !isUserProfileComplete(userProfile)
+  );
+
   useEffect(() => {
     if (!authReady || !firebaseUser) return;
 
@@ -1579,11 +1639,28 @@ function SanadStoreApp() {
 
     setBiometricLocked(false);
 
+    // Wait for profile & role check before auto-entering; block auto-entry if phone or address is missing
+    if (!profileLoaded || !supervisorChecked) return;
+
+    if (needsMandatoryContactProfile) {
+      setLoginGatePassed(false);
+      return;
+    }
+
     if (getAutoLoginEnabled() || hasSavedEnteredSession()) {
       setLoginGatePassed(true);
       setSavedEnteredSession(true);
     }
-  }, [authReady, firebaseUser, profileLoaded, userProfile, isSupervisor]);
+  }, [
+    authReady,
+    firebaseUser,
+    profileLoaded,
+    supervisorChecked,
+    userProfile,
+    isSupervisor,
+    isSiteOwner,
+    needsMandatoryContactProfile,
+  ]);
 
   // 1b. Account Security: Register Linked Device, Enforce Real-Time Remote Sign-Out, and Alert on Unrecognized Device/Location Login
   useEffect(() => {
@@ -1743,6 +1820,7 @@ function SanadStoreApp() {
       try {
         window.localStorage.removeItem(LAST_ROUTE_STORAGE_KEY);
         window.sessionStorage.removeItem(GUEST_BROWSING_SESSION_KEY);
+        window.localStorage.removeItem(GUEST_BROWSING_SESSION_KEY);
       } catch {
         // Ignore storage errors
       }
@@ -1756,18 +1834,21 @@ function SanadStoreApp() {
   function enterGuestMode() {
     try {
       window.sessionStorage.setItem(GUEST_BROWSING_SESSION_KEY, '1');
+      window.localStorage.setItem(GUEST_BROWSING_SESSION_KEY, '1');
     } catch {
       // Ignore storage errors
     }
     setGuestBrowsing(true);
     setGuestAuthPromptAction(null);
-    setActivePage('store');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (PRIVILEGED_PAGES.has(activePage)) {
+      setActivePage('store');
+    }
   }
 
   function openLoginFromGuest() {
     try {
       window.sessionStorage.removeItem(GUEST_BROWSING_SESSION_KEY);
+      window.localStorage.removeItem(GUEST_BROWSING_SESSION_KEY);
     } catch {
       // Ignore storage errors
     }
@@ -2215,26 +2296,36 @@ function SanadStoreApp() {
     const unsub = onSnapshot(
       q,
       (snap) => {
-        const list: CarIntercityRequest[] = snap.docs
+        const allList: CarIntercityRequest[] = snap.docs
           .map((d) => ({ id: d.id, ...(d.data() as Omit<CarIntercityRequest, 'id'>) }))
-          .filter((r) => r.customerNotified === false && (r.status === 'quoted' || r.status === 'confirmed' || r.status === 'completed'))
           .sort((a, b) => {
             const ta = (a.updatedAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
             const tb = (b.updatedAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
             return tb - ta;
           });
 
-        const nextKeys = new Set(list.map((r) => `${r.id}:${r.status}:${r.customerTotalEgp}`));
+        const unnotifiedList = allList.filter(
+          (r) =>
+            r.customerNotified === false &&
+            (r.status === 'quoted' || r.status === 'confirmed' || r.status === 'completed')
+        );
+
+        const sigOf = (r: CarIntercityRequest) =>
+          `${r.id}:${r.status}:${r.liveTripStage || ''}:${r.customerTotalEgp}`;
+        const nextKeys = new Set(allList.map(sigOf));
         if (knownCustomerIntercityKeysRef.current !== null) {
           const prev = knownCustomerIntercityKeysRef.current;
-          const newlyAdded = list.find((r) => !prev.has(`${r.id}:${r.status}:${r.customerTotalEgp}`));
-          if (newlyAdded) {
-            setLiveCustomerIntercityToast(newlyAdded);
+          const newlyChanged = allList.find((r) => !prev.has(sigOf(r)));
+          if (newlyChanged) {
+            setLiveCustomerIntercityToast(newlyChanged);
             playAdminAlertChime();
             triggerHaptic('success');
+            if (getNotificationPermissionState() === 'granted') {
+              void showCarIntercityCustomerStatusNotification(newlyChanged);
+            }
           }
-        } else if (list.length > 0) {
-          setLiveCustomerIntercityToast(list[0]);
+        } else if (unnotifiedList.length > 0) {
+          setLiveCustomerIntercityToast(unnotifiedList[0]);
         }
         knownCustomerIntercityKeysRef.current = nextKeys;
       },
@@ -2342,34 +2433,39 @@ function SanadStoreApp() {
     const unsub = onSnapshot(
       q,
       (snap) => {
-        const list: RoadsideRequest[] = snap.docs
+        const allList: RoadsideRequest[] = snap.docs
           .map((d) => ({ id: d.id, ...(d.data() as Omit<RoadsideRequest, 'id'>) }))
-          .filter(
-            (r) =>
-              r.customerNotified === false &&
-              (r.status === 'quoted' ||
-                r.status === 'dispatched' ||
-                r.status === 'arrived' ||
-                r.status === 'working' ||
-                r.status === 'completed')
-          )
           .sort((a, b) => {
             const ta = (a.updatedAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
             const tb = (b.updatedAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
             return tb - ta;
           });
 
-        const nextKeys = new Set(list.map((r) => `${r.id}:${r.status}:${r.customerTotalEgp}`));
+        const unnotifiedList = allList.filter(
+          (r) =>
+            r.customerNotified === false &&
+            (r.status === 'quoted' ||
+              r.status === 'dispatched' ||
+              r.status === 'arrived' ||
+              r.status === 'working' ||
+              r.status === 'completed')
+        );
+
+        const sigOf = (r: RoadsideRequest) => `${r.id}:${r.status}:${r.customerTotalEgp}`;
+        const nextKeys = new Set(allList.map(sigOf));
         if (knownCustomerRoadsideKeysRef.current !== null) {
           const prev = knownCustomerRoadsideKeysRef.current;
-          const newlyAdded = list.find((r) => !prev.has(`${r.id}:${r.status}:${r.customerTotalEgp}`));
-          if (newlyAdded) {
-            setLiveCustomerRoadsideToast(newlyAdded);
+          const newlyChanged = allList.find((r) => !prev.has(sigOf(r)));
+          if (newlyChanged) {
+            setLiveCustomerRoadsideToast(newlyChanged);
             playAdminAlertChime();
             triggerHaptic('success');
+            if (getNotificationPermissionState() === 'granted') {
+              void showRoadsideCustomerStatusNotification(newlyChanged);
+            }
           }
-        } else if (list.length > 0) {
-          setLiveCustomerRoadsideToast(list[0]);
+        } else if (unnotifiedList.length > 0) {
+          setLiveCustomerRoadsideToast(unnotifiedList[0]);
         }
         knownCustomerRoadsideKeysRef.current = nextKeys;
       },
@@ -2477,34 +2573,39 @@ function SanadStoreApp() {
     const unsub = onSnapshot(
       q,
       (snap) => {
-        const list: CraftsmanRequest[] = snap.docs
+        const allList: CraftsmanRequest[] = snap.docs
           .map((d) => ({ id: d.id, ...(d.data() as Omit<CraftsmanRequest, 'id'>) }))
-          .filter(
-            (r) =>
-              r.customerNotified === false &&
-              (r.status === 'quoted' ||
-                r.status === 'assigned' ||
-                r.status === 'on_the_way' ||
-                r.status === 'working' ||
-                r.status === 'completed')
-          )
           .sort((a, b) => {
             const ta = (a.updatedAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
             const tb = (b.updatedAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
             return tb - ta;
           });
 
-        const nextKeys = new Set(list.map((r) => `${r.id}:${r.status}:${r.customerTotalEgp}`));
+        const unnotifiedList = allList.filter(
+          (r) =>
+            r.customerNotified === false &&
+            (r.status === 'quoted' ||
+              r.status === 'assigned' ||
+              r.status === 'on_the_way' ||
+              r.status === 'working' ||
+              r.status === 'completed')
+        );
+
+        const sigOf = (r: CraftsmanRequest) => `${r.id}:${r.status}:${r.customerTotalEgp}`;
+        const nextKeys = new Set(allList.map(sigOf));
         if (knownCustomerCraftsmanKeysRef.current !== null) {
           const prev = knownCustomerCraftsmanKeysRef.current;
-          const newlyAdded = list.find((r) => !prev.has(`${r.id}:${r.status}:${r.customerTotalEgp}`));
-          if (newlyAdded) {
-            setLiveCustomerCraftsmanToast(newlyAdded);
+          const newlyChanged = allList.find((r) => !prev.has(sigOf(r)));
+          if (newlyChanged) {
+            setLiveCustomerCraftsmanToast(newlyChanged);
             playAdminAlertChime();
             triggerHaptic('success');
+            if (getNotificationPermissionState() === 'granted') {
+              void showCraftsmanCustomerStatusNotification(newlyChanged);
+            }
           }
-        } else if (list.length > 0) {
-          setLiveCustomerCraftsmanToast(list[0]);
+        } else if (unnotifiedList.length > 0) {
+          setLiveCustomerCraftsmanToast(unnotifiedList[0]);
         }
         knownCustomerCraftsmanKeysRef.current = nextKeys;
       },
@@ -2606,15 +2707,22 @@ function SanadStoreApp() {
         const unnotified = list.filter(
           (e) =>
             e.customerNotified === false &&
-            (e.status === 'courier_accepted' || e.status === 'delivered')
+            (e.status === 'assigned_to_courier' ||
+              e.status === 'courier_accepted' ||
+              e.status === 'in_transit' ||
+              e.status === 'delivered')
         );
         const nextSet = new Set(list.map(keyOf));
         if (knownCustomerErrandKeysRef.current !== null) {
           const prev = knownCustomerErrandKeysRef.current;
-          const fresh = unnotified.find((e) => !prev.has(keyOf(e)));
+          const fresh = list.find((e) => !prev.has(keyOf(e)));
           if (fresh) {
             setLiveCustomerErrandToast(fresh);
+            playAdminAlertChime();
             triggerHaptic('success');
+            if (getNotificationPermissionState() === 'granted') {
+              void showErrandCustomerStatusNotification(fresh);
+            }
           }
         } else if (unnotified.length > 0) {
           setLiveCustomerErrandToast(unnotified[0]);
@@ -2837,6 +2945,70 @@ function SanadStoreApp() {
 
     return () => unsub();
   }, [firebaseUser, canStoreOps]);
+
+  // 1d-ii. Live Escalation Monitor: Alert Supervisors if a Restaurant Does Not Accept or Set Prep Time
+  useEffect(() => {
+    if (!firebaseUser || !canStoreOps) {
+      setLiveRestaurantNoResponseToast(null);
+      alertedRestaurantNoResponseIdsRef.current.clear();
+      return;
+    }
+
+    const checkOverdueRestaurants = () => {
+      const now = Date.now();
+      let firstFreshOverdue: { order: Order; info: RestaurantNoResponseStatus } | null = null;
+      const overdueIds = new Set<string>();
+
+      for (const ord of pendingOrdersForSupervisor) {
+        const info = getRestaurantNoResponseStatus(ord, now);
+        if (info.isOverdue) {
+          overdueIds.add(ord.id);
+          if (!alertedRestaurantNoResponseIdsRef.current.has(ord.id)) {
+            alertedRestaurantNoResponseIdsRef.current.add(ord.id);
+            if (!firstFreshOverdue) {
+              firstFreshOverdue = { order: ord, info };
+            }
+            if (getNotificationPermissionState() === 'granted') {
+              void showRestaurantNoResponseSupervisorNotification(
+                ord,
+                info.restaurantNames,
+                info.elapsedMinutes,
+                info.reasonLabelAr
+              );
+            }
+          }
+        }
+      }
+
+      if (firstFreshOverdue) {
+        const target = firstFreshOverdue;
+        setLiveRestaurantNoResponseToast(target);
+        playAdminAlertChime();
+        const firstMerchantId = target.info.merchantIds[0];
+        if (firstMerchantId) {
+          void getDoc(doc(db, 'merchants', firstMerchantId))
+            .then((mSnap) => {
+              const phone = mSnap.exists() ? String(mSnap.data()?.phone || '').trim() : '';
+              if (!phone) return;
+              setLiveRestaurantNoResponseToast((prev) =>
+                prev && prev.order.id === target.order.id
+                  ? { ...prev, merchantPhone: phone }
+                  : prev
+              );
+            })
+            .catch(() => {});
+        }
+      } else {
+        setLiveRestaurantNoResponseToast((prev) =>
+          prev && !overdueIds.has(prev.order.id) ? null : prev
+        );
+      }
+    };
+
+    checkOverdueRestaurants();
+    const timer = window.setInterval(checkOverdueRestaurants, 15000);
+    return () => window.clearInterval(timer);
+  }, [firebaseUser, canStoreOps, pendingOrdersForSupervisor]);
 
   // 1e. Real-Time Unread Customer Support Inquiries Alerts (Customer Service + users_hr scope)
   useEffect(() => {
@@ -3866,16 +4038,23 @@ function SanadStoreApp() {
         setCustomerOrders(list);
 
         const nextMap = new Map<string, OrderStatus>();
-        list.forEach((ord) => nextMap.set(ord.id, ord.status));
+        const nextStageSigs = new Map<string, string>();
+        const stageSigOf = (ord: Order) =>
+          `${ord.status}|${ord.deliveryStage || ''}|${ord.restaurantPrepStatus || ''}|${ord.assignedCourierId || ''}`;
+        list.forEach((ord) => {
+          nextMap.set(ord.id, ord.status);
+          nextStageSigs.set(ord.id, stageSigOf(ord));
+        });
 
         const changedOrders: Order[] = [];
 
-        if (knownOrderStatusesRef.current !== null) {
-          // Live update while session is open
-          const prevMap = knownOrderStatusesRef.current;
+        if (knownOrderStatusesRef.current !== null && knownOrderStageSigsRef.current !== null) {
+          // Live update while session is open — fire on newly placed orders AND any status/deliveryStage/prep change
+          const prevSigs = knownOrderStageSigsRef.current;
           for (const ord of list) {
-            const prevStatus = prevMap.get(ord.id);
-            if (prevStatus && prevStatus !== ord.status) {
+            const prevSig = prevSigs.get(ord.id);
+            const curSig = stageSigOf(ord);
+            if (!prevSig || prevSig !== curSig) {
               changedOrders.push(ord);
             }
           }
@@ -3891,20 +4070,27 @@ function SanadStoreApp() {
         }
 
         knownOrderStatusesRef.current = nextMap;
+        knownOrderStageSigsRef.current = nextStageSigs;
         persistStatuses(nextMap);
 
         if (changedOrders.length > 0) {
           const now = Date.now();
-          const newAlertItems: OrderStatusNotificationItem[] = changedOrders.map((ord, idx) => ({
-            id: `${ord.id}__${ord.status}__${now + idx}`,
-            orderId: ord.id,
-            orderNumber: ord.orderNumber,
-            status: ord.status,
-            statusLabel: ORDER_STATUS_META[ord.status]?.label ?? ord.status,
-            message: buildOrderStatusAlertMessage(ord.orderNumber, ord.status),
-            timestampMs: now,
-            read: false,
-          }));
+          const newAlertItems: OrderStatusNotificationItem[] = changedOrders.map((ord, idx) => {
+            const journey = resolveOrderJourney(ord);
+            return {
+              id: `${ord.id}__${ord.status}__${ord.deliveryStage || ''}__${now + idx}`,
+              orderId: ord.id,
+              orderNumber: ord.orderNumber,
+              status: ord.status,
+              statusLabel:
+                journey.steps[journey.currentIndex]?.shortLabel ??
+                ORDER_STATUS_META[ord.status]?.label ??
+                ord.status,
+              message: journey.currentTitle || buildOrderStatusAlertMessage(ord.orderNumber, ord.status),
+              timestampMs: now,
+              read: false,
+            };
+          });
 
           setOrderStatusAlerts((prev) => {
             const next = [...newAlertItems, ...prev].slice(0, 15);
@@ -3913,6 +4099,8 @@ function SanadStoreApp() {
           });
 
           setLiveOrderStatusToast(changedOrders[0]);
+          playAdminAlertChime();
+          triggerHaptic('success');
 
           if (getNotificationPermissionState() === 'granted') {
             changedOrders.forEach((ord) => {
@@ -3924,15 +4112,18 @@ function SanadStoreApp() {
       (err) => handleFirestoreError(err, OperationType.LIST, 'orders')
     );
 
-    return () => unsubOrders();
+    return () => {
+      knownOrderStageSigsRef.current = null;
+      unsubOrders();
+    };
   }, [firebaseUser, isVerifiedCustomer]);
 
-  // Auto-dismiss live order status toast after 9 seconds
+  // Auto-dismiss live order status toast after 14 seconds
   useEffect(() => {
     if (!liveOrderStatusToast) return;
     const timer = window.setTimeout(() => {
       setLiveOrderStatusToast(null);
-    }, 9000);
+    }, 14000);
     return () => window.clearTimeout(timer);
   }, [liveOrderStatusToast]);
 
@@ -4526,7 +4717,7 @@ function SanadStoreApp() {
           const prevMap = knownAptRenterStatusesRef.current;
           const changed = list.filter((b) => {
             const prev = prevMap.get(b.id);
-            return prev && prev !== b.status && b.status !== 'pending';
+            return !prev || prev !== b.status;
           });
           if (changed.length > 0) {
             const latest = changed[0];
@@ -4537,6 +4728,7 @@ function SanadStoreApp() {
                 id: latest.id,
                 bookingNumber: latest.bookingNumber,
                 apartmentTitle: latest.apartmentTitle,
+                status: latest.status,
                 statusLabel: APARTMENT_BOOKING_STATUS_META[latest.status].labelAr,
                 supervisorNote: latest.supervisorNote,
               });
@@ -4722,21 +4914,19 @@ function SanadStoreApp() {
         const nextMap = new Map<string, WaterTankerRequestStatus>();
         list.forEach((r) => nextMap.set(r.id, r.status));
 
-        // 1. Status transition alerts (driver_accepted / on_the_way)
+        // 1. All-stage status transition alerts (initial request + supervisor dispatch + filling at الغراب + on_the_way + completed)
         if (knownWaterCustStatusesRef.current !== null) {
           const prevMap = knownWaterCustStatusesRef.current;
-          const readyAlerts = list.filter((r) => {
+          const stageAlerts = list.filter((r) => {
             const prevSt = prevMap.get(r.id);
-            return (
-              prevSt &&
-              prevSt !== r.status &&
-              (r.status === 'driver_accepted' || r.status === 'on_the_way')
-            );
+            return !prevSt || prevSt !== r.status;
           });
-          if (readyAlerts.length > 0) {
-            setLiveWaterCustomerToast(readyAlerts[0]);
+          if (stageAlerts.length > 0) {
+            setLiveWaterCustomerToast(stageAlerts[0]);
+            playAdminAlertChime();
+            triggerHaptic('success');
             if (getNotificationPermissionState() === 'granted') {
-              readyAlerts.forEach((req) => {
+              stageAlerts.forEach((req) => {
                 void showWaterTankerCustomerReadyNotification(req);
               });
             }
@@ -6104,6 +6294,7 @@ function SanadStoreApp() {
       notif.targetPage === 'track' ||
       notif.targetPage === 'qr_credit_pay' ||
       notif.targetPage === 'merchant' ||
+      notif.targetPage === 'courier' ||
       notif.targetPage === 'sanad_car' ||
       notif.targetPage === 'sanad_roadside' ||
       notif.targetPage === 'sanad_craftsman' ||
@@ -6334,7 +6525,7 @@ function SanadStoreApp() {
   const matchesPriceBudget = useCallback(
     (product: Product) => {
       if (priceBudget === 'all') return true;
-      const finalUnitPrice = calculateFinalUnitPrice(product.basePrice, paymentMethod);
+      const finalUnitPrice = calculateFinalUnitPrice(product.basePrice, paymentMethod, product.category);
       if (priceBudget === 'under_50') return finalUnitPrice <= 50;
       if (priceBudget === 'under_100') return finalUnitPrice <= 100;
       if (priceBudget === 'under_250') return finalUnitPrice <= 250;
@@ -7150,6 +7341,7 @@ function SanadStoreApp() {
     if (canCraftsman && liveCraftsmanProviderSupervisorToast) return 'craftsman_provider_sup' as const;
     if (canCar && liveCarIntercitySupervisorToast) return 'car_intercity_sup' as const;
     if (canCar && liveCarDriverSupervisorToast) return 'car_driver_sup' as const;
+    if (canStoreOps && liveRestaurantNoResponseToast) return 'restaurant_no_response_sup' as const;
     if (canStoreOps && liveNewOrderSupervisorToast) return 'new_order_sup' as const;
     if (isSiteOwner && liveEscalatedOwnerToast) return 'escalated_ver_owner' as const;
     if (canUsersHr && liveVerificationSupervisorToast) return 'ver_sup' as const;
@@ -7221,6 +7413,7 @@ function SanadStoreApp() {
     liveCraftsmanProviderSupervisorToast,
     liveCarIntercitySupervisorToast,
     liveCarDriverSupervisorToast,
+    liveRestaurantNoResponseToast,
     liveNewOrderSupervisorToast,
     liveEscalatedOwnerToast,
     liveVerificationSupervisorToast,
@@ -7249,7 +7442,9 @@ function SanadStoreApp() {
 
   const waitingForAuthRestore = !authReady;
   const showLoginGate =
-    authReady && !guestBrowsing && (!loginGatePassed || !firebaseUser || biometricLocked);
+    authReady &&
+    ((!guestBrowsing && (!loginGatePassed || !firebaseUser || biometricLocked)) ||
+      needsMandatoryContactProfile);
 
   if (showSplash || waitingForAuthRestore || showLoginGate) {
     return (
@@ -7271,22 +7466,7 @@ function SanadStoreApp() {
           )}
         </AnimatePresence>
 
-        {!showSplash && waitingForAuthRestore && (
-          <div className="min-h-[100dvh] flex flex-col items-center justify-center gap-4 px-4 text-center">
-            <div className="w-44 h-24 px-4 py-2.5 rounded-2xl bg-white sanad-light-surface border border-slate-200/80 shadow-xs flex items-center justify-center">
-              <img
-                src={SANAD_LOGO_URL}
-                alt="شعار سند"
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-contain object-center"
-              />
-            </div>
-            <div className="w-9 h-9 rounded-full border-2 border-slate-200 border-t-[#C86D24] animate-spin" />
-            <p className="text-xs font-semibold text-slate-600">
-              جاري استعادة صفحتك وجلستك المحفوظة...
-            </p>
-          </div>
-        )}
+        {!showSplash && waitingForAuthRestore && <SanadAnimatedLoader />}
 
         {!showSplash && !waitingForAuthRestore && showLoginGate && activePage === 'privacy' && (
           <div className="px-4 py-6">
@@ -7342,13 +7522,11 @@ function SanadStoreApp() {
                 setBiometricLocked(false);
                 setSavedEnteredSession(true);
                 setLoginGatePassed(true);
-                window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
               onEnterSite={() => {
                 setSavedEnteredSession(true);
                 setBiometricSessionUnlocked(true);
                 setLoginGatePassed(true);
-                window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
               onBrowseAsGuest={enterGuestMode}
               onOpenPrivacy={() => {
@@ -7359,7 +7537,16 @@ function SanadStoreApp() {
           </Suspense>
         )}
         {!showSplash && !waitingForAuthRestore && <RainWeatherBanner />}
+        {!showSplash && !waitingForAuthRestore && (
+          <ChristmasFestiveBanner userUid={firebaseUser?.uid ?? null} />
+        )}
         <RainWeatherOverlay suppressEntryModal={showSplash || waitingForAuthRestore} />
+        <ChristmasFestiveOverlay
+          userUid={firebaseUser?.uid ?? null}
+          suppressEntryModal={showSplash || waitingForAuthRestore}
+          onRequestAuth={openLoginFromGuest}
+          onOpenCart={() => setCartOpen(true)}
+        />
         <OfflineIndicator />
       </div>
     );
@@ -7413,6 +7600,7 @@ function SanadStoreApp() {
         canAccessCustomerService={canAccessCustomerService}
         isApprovedMerchant={myMerchant?.status === 'approved'}
         isCourier={Boolean(myCourier?.active)}
+        isWaterTankerDriver={isApprovedActiveWaterDriver}
         isHrRep={Boolean(myHrRep?.active)}
         unreadMerchantOrdersCount={unreadMerchantOrdersCount}
         unreadCourierOrdersCount={unreadCourierOrdersCount}
@@ -7455,6 +7643,9 @@ function SanadStoreApp() {
 
       {/* Global Rain Weather Mode Banner (15–30 min delivery delay notice) */}
       <RainWeatherBanner />
+
+      {/* Owner-Controlled Christmas Festive Banner & Gift Wheel Trigger */}
+      <ChristmasFestiveBanner userUid={firebaseUser?.uid ?? null} />
 
       {/* Guest Mode, Owner Pending Suspensions, and Restricted Account Top Notices */}
       <AppStatusBanners
@@ -7577,6 +7768,39 @@ function SanadStoreApp() {
               : 'py-5 sm:py-6 space-y-6'
           } ${showMobileCartBar ? 'pb-44 md:pb-8' : 'pb-28 md:pb-8'}`}
         >
+          {/* Direct Quick-Access Banner for Linked Water Tanker Drivers */}
+          {isApprovedActiveWaterDriver && myWaterDriverProfile && activePage !== 'sanad_water' && (
+            <div className="rounded-xl bg-sky-50 border border-sky-200 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-[#0369A1] text-white flex items-center justify-center shrink-0">
+                  <Droplets className="w-4.5 h-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs sm:text-sm font-extrabold text-[#13202C] truncate">
+                    صفحة عربية المياه الخاصة بك مفعّلة (
+                    {myWaterDriverProfile.capacities.map((c) => `${c} طن`).join(' / ')})
+                  </div>
+                  <p className="text-[11px] text-slate-600">
+                    افتح صفحتك لاستقبال الطلبات، ولتفعيل اللوكيشن المباشر للعميل بعد ملء المياه من
+                    الغراب.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSanadWaterInitialTab('driver_portal');
+                  setActivePage('sanad_water');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0369A1] hover:bg-[#075985] text-white text-xs font-extrabold whitespace-nowrap cursor-pointer shrink-0"
+              >
+                <Truck className="w-3.5 h-3.5" />
+                <span>فتح صفحة عربية المياه</span>
+              </button>
+            </div>
+          )}
+
           {/* STOREFRONT PAGE */}
           {activePage === 'store' && (
             <>
@@ -9503,7 +9727,11 @@ function SanadStoreApp() {
 
           {/* SITE OWNER / CEO EXECUTIVE OPERATIONS DASHBOARD */}
           {activePage === 'owner' &&
-            (canAccessOwnerOps && firebaseUser ? (
+            (!supervisorChecked && !isSiteOwner ? (
+              <div className="max-w-md mx-auto my-12 bg-white border border-slate-200 rounded-xl shadow-xs">
+                <SanadAnimatedLoader compact />
+              </div>
+            ) : canAccessOwnerOps && firebaseUser ? (
               <OwnerDashboard
                 ownerUid={firebaseUser.uid}
                 viewerRole={isSiteOwner ? 'owner' : 'ceo'}
@@ -9545,7 +9773,11 @@ function SanadStoreApp() {
 
           {/* DEDICATED MONTHLY 5% APP PROFITS PAGE — STRICTLY OWNER & CFO ONLY */}
           {activePage === 'app_profits' &&
-            (canAccessFinancials && firebaseUser ? (
+            (!supervisorChecked && !isSiteOwner ? (
+              <div className="max-w-md mx-auto my-12 bg-white border border-slate-200 rounded-xl shadow-xs">
+                <SanadAnimatedLoader compact />
+              </div>
+            ) : canAccessFinancials && firebaseUser ? (
               <AppProfitsReportView
                 onBackToOwner={handleBackToOwner}
               />
@@ -10142,15 +10374,11 @@ function SanadStoreApp() {
               </div>
               <div className="min-w-0">
                 <div className="text-[11px] font-bold text-emerald-700">
-                  تحديث حجز شقتك · سند شقق مصيفية وسنوية
+                  تحديث حجز شقتك · سند شقق مطروح
                 </div>
                 <div className="font-display text-sm font-extrabold text-[#13202C] mt-0.5 truncate">
                   {liveApartmentRenterToast.apartmentTitle}
                 </div>
-                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  الحالة: <strong>{APARTMENT_BOOKING_STATUS_META[liveApartmentRenterToast.status].labelAr}</strong>
-                  {liveApartmentRenterToast.supervisorNote ? ` — ${liveApartmentRenterToast.supervisorNote}` : ''}
-                </p>
               </div>
             </div>
             <button
@@ -10162,6 +10390,10 @@ function SanadStoreApp() {
               <X className="w-4 h-4" />
             </button>
           </div>
+          <ServiceProgressMapStepper
+            journey={resolveApartmentJourney(liveApartmentRenterToast)}
+            variant="toast"
+          />
           <button
             type="button"
             onClick={() => {
@@ -10235,28 +10467,25 @@ function SanadStoreApp() {
         <div
           role="status"
           aria-live="polite"
-          className={`fixed left-4 right-4 sm:right-auto sm:w-[415px] z-40 rounded-2xl bg-white text-[#13202C] border border-emerald-300 shadow-2xl p-4 space-y-3 ${
+          className={`fixed left-4 right-4 sm:right-auto sm:w-[415px] z-40 rounded-2xl bg-white text-[#13202C] border border-teal-300 shadow-2xl p-4 space-y-3 ${
             showMobileCartBar ? 'bottom-24 md:bottom-6' : 'bottom-5 sm:bottom-6'
           }`}
         >
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-start gap-2.5 min-w-0">
-              <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-xl bg-[#0F766E] text-white flex items-center justify-center shrink-0">
                 <HeartPulse className="w-5 h-5" />
               </div>
               <div className="min-w-0">
-                <div className="text-[11px] font-bold text-emerald-700">
+                <div className="text-[11px] font-bold text-[#0F766E]">
                   تحديث طلبك · سند العلاج المنزلي
                 </div>
                 <div className="font-display text-sm font-extrabold text-[#13202C] mt-0.5 truncate">
                   طلب #{liveHomeCareCustomerToast.requestNumber}
-                </div>
-                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  الحالة: <strong>{HOME_CARE_STATUS_META[liveHomeCareCustomerToast.status].labelAr}</strong>
                   {liveHomeCareCustomerToast.assignedNurseName
-                    ? ` · الممرض/ة: ${liveHomeCareCustomerToast.assignedNurseName}`
+                    ? ` · ${liveHomeCareCustomerToast.assignedNurseName}`
                     : ''}
-                </p>
+                </div>
               </div>
             </div>
             <button
@@ -10268,6 +10497,10 @@ function SanadStoreApp() {
               <X className="w-4 h-4" />
             </button>
           </div>
+          <ServiceProgressMapStepper
+            journey={resolveHomeCareJourney(liveHomeCareCustomerToast)}
+            variant="toast"
+          />
           <button
             type="button"
             onClick={() => {
@@ -10276,7 +10509,7 @@ function SanadStoreApp() {
               setActivePage('sanad_home_care');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition-colors cursor-pointer"
+            className="w-full py-2.5 px-4 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-extrabold transition-colors cursor-pointer"
           >
             متابعة تفاصيل الزيارة التمريضية
           </button>
@@ -10358,12 +10591,6 @@ function SanadStoreApp() {
                     ?.titleAr || 'خدمة تنظيف')}{' '}
                   (#{liveCleaningCustomerToast.requestNumber})
                 </div>
-                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  الحالة: <strong>{CLEANING_STATUS_META[liveCleaningCustomerToast.status].labelAr}</strong>
-                  {(liveCleaningCustomerToast.completionPhotoUrls?.length || 0) > 0
-                    ? ' · تم إرفاق صور توثيق الجاهزية'
-                    : ''}
-                </p>
               </div>
             </div>
             <button
@@ -10375,6 +10602,10 @@ function SanadStoreApp() {
               <X className="w-4 h-4" />
             </button>
           </div>
+          <ServiceProgressMapStepper
+            journey={resolveCleaningJourney(liveCleaningCustomerToast)}
+            variant="toast"
+          />
           <button
             type="button"
             onClick={() => {
@@ -10501,26 +10732,22 @@ function SanadStoreApp() {
         <div
           role="status"
           aria-live="polite"
-          className={`fixed left-4 right-4 sm:right-auto sm:w-[415px] z-40 rounded-2xl bg-white text-[#13202C] border border-emerald-400 shadow-2xl p-4 space-y-3 ${
+          className={`fixed left-4 right-4 sm:right-auto sm:w-[415px] z-40 rounded-2xl bg-white text-[#13202C] border border-indigo-300 shadow-2xl p-4 space-y-3 ${
             showMobileCartBar ? 'bottom-24 md:bottom-6' : 'bottom-5 sm:bottom-6'
           }`}
         >
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-start gap-2.5 min-w-0">
-              <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
                 <CheckCircle2 className="w-5 h-5" />
               </div>
               <div className="min-w-0">
-                <div className="text-[11px] font-bold text-emerald-700">
+                <div className="text-[11px] font-bold text-indigo-700">
                   تحديث طلبك · سند دراي كلين وسجاد
                 </div>
                 <div className="font-display text-sm font-extrabold text-[#13202C] mt-0.5 truncate">
                   طلب رقم #{liveLaundryCustomerToast.requestNumber}
                 </div>
-                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  <strong>{LAUNDRY_STATUS_META[liveLaundryCustomerToast.status].labelAr}</strong> —{' '}
-                  {LAUNDRY_STATUS_META[liveLaundryCustomerToast.status].shortDescAr}
-                </p>
               </div>
             </div>
             <button
@@ -10532,6 +10759,10 @@ function SanadStoreApp() {
               <X className="w-4 h-4" />
             </button>
           </div>
+          <ServiceProgressMapStepper
+            journey={resolveLaundryJourney(liveLaundryCustomerToast)}
+            variant="toast"
+          />
           <button
             type="button"
             onClick={() => {
@@ -10540,7 +10771,7 @@ function SanadStoreApp() {
               setActivePage('sanad_laundry');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition-colors cursor-pointer"
+            className="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold transition-colors cursor-pointer"
           >
             متابعة طلب الدراي كلين والسجاد
           </button>
@@ -10774,6 +11005,11 @@ function SanadStoreApp() {
               <X className="w-4 h-4" />
             </button>
           </div>
+          <ServiceProgressMapStepper
+            journey={resolveWaterTankerJourney(liveWaterProximityToast.req)}
+            variant="toast"
+            showStageBanner={false}
+          />
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -10800,12 +11036,12 @@ function SanadStoreApp() {
         </div>
       )}
 
-      {/* Live Customer Toast: Water Tanker Ready & Final Cost */}
+      {/* Live Customer Toast: Water Tanker Live Step-Map Tracker */}
       {activeToastSlot === 'water_customer' && liveWaterCustomerToast && (
         <div
           role="status"
           aria-live="polite"
-          className={`fixed left-4 right-4 sm:right-auto sm:w-[410px] z-40 rounded-2xl bg-white text-[#13202C] border border-emerald-300 shadow-2xl p-4 space-y-3 ${
+          className={`fixed left-4 right-4 sm:right-auto sm:w-[420px] z-40 rounded-2xl bg-white text-[#13202C] border border-sky-300 shadow-2xl p-4 space-y-3 ${
             showMobileCartBar ? 'bottom-24 md:bottom-6' : 'bottom-5 sm:bottom-6'
           }`}
         >
@@ -10815,21 +11051,23 @@ function SanadStoreApp() {
                 <Droplets className="w-5 h-5" />
               </div>
               <div className="min-w-0">
-                <div className="text-[11px] font-bold text-emerald-700">
-                  سند عربيات مياه · تنبيه فوري
+                <div className="text-[11px] font-bold text-[#0369A1]">
+                  سند عربيات مياه · #{liveWaterCustomerToast.requestNumber}
                 </div>
-                <div className="font-display text-sm font-extrabold text-[#13202C] mt-0.5">
-                  {liveWaterCustomerToast.status === 'on_the_way'
-                    ? `عربية المياه (${liveWaterCustomerToast.capacityTons} طن) في الطريق إليك الآن!`
-                    : `عربية المياه (${liveWaterCustomerToast.capacityTons} طن) جاهزة للوصول إليك!`}
+                <div className="font-display text-sm font-extrabold text-[#13202C] mt-0.5 truncate">
+                  عربية مياه ({liveWaterCustomerToast.capacityTons} طن)
+                  {liveWaterCustomerToast.assignedDriverName
+                    ? ` · ${liveWaterCustomerToast.assignedDriverName}`
+                    : ''}
                 </div>
-                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  السائق: <strong>{liveWaterCustomerToast.assignedDriverName}</strong> · التكلفة
-                  النهائية:{' '}
-                  <strong className="font-mono-nums text-[#0369A1]">
-                    {liveWaterCustomerToast.finalPriceEgp.toLocaleString('ar-EG')} ج.م
-                  </strong>
-                </p>
+                {liveWaterCustomerToast.finalPriceEgp > 0 && (
+                  <p className="text-[11px] text-slate-600 mt-0.5 font-mono-nums">
+                    التكلفة النهائية:{' '}
+                    <strong className="text-[#0369A1]">
+                      {liveWaterCustomerToast.finalPriceEgp.toLocaleString('ar-EG')} ج.م
+                    </strong>
+                  </p>
+                )}
               </div>
             </div>
             <button
@@ -10841,6 +11079,10 @@ function SanadStoreApp() {
               <X className="w-4 h-4" />
             </button>
           </div>
+          <ServiceProgressMapStepper
+            journey={resolveWaterTankerJourney(liveWaterCustomerToast)}
+            variant="toast"
+          />
           <button
             type="button"
             onClick={() => {
@@ -10851,7 +11093,7 @@ function SanadStoreApp() {
             }}
             className="w-full py-2.5 px-4 rounded-xl bg-[#0369A1] hover:bg-[#075985] text-white text-xs font-extrabold transition-colors cursor-pointer"
           >
-            متابعة العربية والتواصل مع السائق
+            متابعة العربية على الخريطة الحية
           </button>
         </div>
       )}
@@ -11407,6 +11649,95 @@ function SanadStoreApp() {
         </div>
       )}
 
+      {/* Live Urgent Supervisor Toast: Restaurant Has NOT Accepted or Set Prep Time */}
+      {activeToastSlot === 'restaurant_no_response_sup' &&
+        isSupervisor &&
+        liveRestaurantNoResponseToast && (() => {
+          const { order: lateOrd, info, merchantPhone } = liveRestaurantNoResponseToast;
+          const shopName = info.restaurantNames[0] || 'المطعم';
+          const restPhone = (merchantPhone || '').trim();
+          const waText = buildRestaurantFollowUpWhatsAppMessage(
+            lateOrd,
+            shopName,
+            info.elapsedMinutes,
+            info.reasonLabelAr
+          );
+          return (
+            <div
+              role="alert"
+              aria-live="assertive"
+              className={`fixed left-4 right-4 sm:right-auto sm:w-[400px] z-50 rounded-2xl bg-gradient-to-l from-rose-50 via-white to-amber-50/70 text-[#13202C] border-2 border-rose-500 shadow-2xl p-4 space-y-3 ${
+                showMobileCartBar ? 'bottom-24 md:bottom-6' : 'bottom-5 sm:bottom-6'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0 animate-pulse">
+                    <BellRing className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-[11px] font-extrabold text-rose-700">
+                        تنبيه عاجل — المطعم لم يستلم الأوردر!
+                      </span>
+                      <span className="text-[10px] font-mono-nums font-bold px-1.5 py-0.5 rounded bg-white border border-rose-200 text-rose-900">
+                        #{lateOrd.orderNumber}
+                      </span>
+                    </div>
+                    <div className="font-display text-sm font-extrabold text-[#13202C] mt-0.5 truncate">
+                      {shopName} · متأخر منذ {formatMinutesAr(info.elapsedMinutes)}
+                    </div>
+                    <p className="text-xs text-rose-900 font-semibold mt-1 leading-relaxed">
+                      {info.reasonLabelAr}. تواصل مع صاحب المطعم فوراً لمعرفة سبب عدم الاستلام.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLiveRestaurantNoResponseToast(null)}
+                  aria-label="إغلاق تنبيه المطعم"
+                  className="p-1 text-slate-400 hover:text-[#13202C] rounded cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {restPhone && (
+                  <>
+                    <a
+                      href={`tel:${restPhone}`}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold transition-colors whitespace-nowrap"
+                    >
+                      <Phone className="w-3.5 h-3.5" />
+                      <span>اتصال بالمطعم</span>
+                    </a>
+                    <a
+                      href={buildWhatsAppUrl(restPhone, waText)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition-colors whitespace-nowrap"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      <span>واتساب المطعم</span>
+                    </a>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLiveRestaurantNoResponseToast(null);
+                    handleOpenSupervisorOrders();
+                  }}
+                  className="w-full px-3 py-2 rounded-xl bg-[#13202C] hover:bg-[#1E3142] text-white text-xs font-bold transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  فتح الأوردر في لوحة المشرف
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
       {/* Live Supervisor / Site Owner Toast: New Customer Product or Meal Order */}
       {activeToastSlot === 'new_order_sup' && isSupervisor && liveNewOrderSupervisorToast && (
         <div
@@ -11505,9 +11836,9 @@ function SanadStoreApp() {
                   <strong className="font-mono-nums text-[#13202C]">
                     {liveMerchantOrderToast.totalUnits}
                   </strong>{' '}
-                  — التكلفة المستحقة لك:{' '}
+                  — صافي المستحق لك (بعد عمولة 5%):{' '}
                   <strong className="font-mono-nums text-emerald-800">
-                    {formatEGP(liveMerchantOrderToast.merchantCostTotal)}
+                    {formatEGPExact(liveMerchantOrderToast.merchantCostTotal)}
                   </strong>
                 </p>
               </div>
@@ -11853,6 +12184,7 @@ function SanadStoreApp() {
                   {liveCarDriverSupervisorToast.driverName}
                 </div>
                 <p className="text-xs text-slate-300 truncate">
+                  {liveCarDriverSupervisorToast.vehicleType === 'taxi' ? 'تاكسي' : 'ملاكي'} ·{' '}
                   {liveCarDriverSupervisorToast.carBrandModel} · لوحة: {liveCarDriverSupervisorToast.plateNumber}
                 </p>
               </div>
@@ -11995,6 +12327,10 @@ function SanadStoreApp() {
               <X className="w-4 h-4" />
             </button>
           </div>
+          <ServiceProgressMapStepper
+            journey={resolveCarIntercityJourney(liveCustomerIntercityToast)}
+            variant="toast"
+          />
           <button
             type="button"
             onClick={() => {
@@ -12008,11 +12344,11 @@ function SanadStoreApp() {
                 updatedAt: serverTimestamp(),
               }).catch(() => {});
             }}
-            className="w-full px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold transition-colors cursor-pointer"
+            className="w-full px-3.5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold transition-colors cursor-pointer"
           >
             {liveCustomerIntercityToast.status === 'quoted'
               ? 'مراجعة السعر وتأكيد الحجز الآن ←'
-              : 'عرض تفاصيل الحجز ←'}
+              : 'متابعة تفاصيل الرحلة ←'}
           </button>
         </div>
       )}
@@ -12183,6 +12519,10 @@ function SanadStoreApp() {
               <X className="w-4 h-4" />
             </button>
           </div>
+          <ServiceProgressMapStepper
+            journey={resolveRoadsideJourney(liveCustomerRoadsideToast)}
+            variant="toast"
+          />
           <button
             type="button"
             onClick={() => {
@@ -12196,7 +12536,7 @@ function SanadStoreApp() {
                 updatedAt: serverTimestamp(),
               }).catch(() => {});
             }}
-            className="w-full px-3.5 py-2 rounded-xl bg-[#C86D24] hover:bg-[#b05c1c] text-white text-xs font-extrabold transition-colors cursor-pointer"
+            className="w-full px-3.5 py-2.5 rounded-xl bg-[#C86D24] hover:bg-[#b05c1c] text-white text-xs font-extrabold transition-colors cursor-pointer"
           >
             {liveCustomerRoadsideToast.status === 'quoted'
               ? 'مراجعة السعر وتأكيد انطلاق الوحدة ←'
@@ -12372,6 +12712,10 @@ function SanadStoreApp() {
               <X className="w-4 h-4" />
             </button>
           </div>
+          <ServiceProgressMapStepper
+            journey={resolveCraftsmanJourney(liveCustomerCraftsmanToast)}
+            variant="toast"
+          />
           <button
             type="button"
             onClick={() => {
@@ -12384,7 +12728,7 @@ function SanadStoreApp() {
                 updatedAt: serverTimestamp(),
               }).catch(() => {});
             }}
-            className="w-full px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold transition-colors cursor-pointer"
+            className="w-full px-3.5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold transition-colors cursor-pointer"
           >
             {liveCustomerCraftsmanToast.status === 'quoted'
               ? 'مراجعة السعر وتأكيد الموعد ←'
@@ -12393,28 +12737,28 @@ function SanadStoreApp() {
         </div>
       )}
 
-      {/* Live Customer Toast: Sanad Wassali Talab Courier Accepted or Delivered (Shows ONLY finalCustomerFee) */}
+      {/* Live Customer Toast: Sanad Wassali Talab Live Step-Map Tracker */}
       {activeToastSlot === 'errand_customer' && liveCustomerErrandToast && (
         <div
           role="status"
           aria-live="polite"
-          className={`fixed left-4 right-4 sm:right-auto sm:w-[400px] z-50 rounded-2xl bg-white text-[#13202C] border-2 border-emerald-500 shadow-2xl p-4 space-y-3 ${
+          className={`fixed left-4 right-4 sm:right-auto sm:w-[415px] z-50 rounded-2xl bg-white text-[#13202C] border-2 border-emerald-500 shadow-2xl p-4 space-y-3 ${
             showMobileCartBar ? 'bottom-24 md:bottom-6' : 'bottom-5 sm:bottom-6'
           }`}
         >
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-start gap-2.5 min-w-0">
               <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
-                <CheckCircle2 className="w-5 h-5" />
+                <Bike className="w-5 h-5" />
               </div>
-              <div className="min-w-0 space-y-1">
+              <div className="min-w-0 space-y-0.5">
                 <div className="text-[11px] font-extrabold text-emerald-700">
-                  {liveCustomerErrandToast.status === 'delivered'
-                    ? 'تم تسليم طلب «سند وصلي طلب» بنجاح!'
-                    : 'وافق المندوب على طلب «سند وصلي طلب»!'}
+                  سند وصلي طلب · #{liveCustomerErrandToast.errandNumber}
                 </div>
-                <div className="text-xs font-bold text-[#13202C]">
-                  طلب رقم {liveCustomerErrandToast.errandNumber} · المندوب: {liveCustomerErrandToast.assignedCourierName}
+                <div className="text-xs font-bold text-[#13202C] truncate">
+                  {liveCustomerErrandToast.assignedCourierName
+                    ? `المندوب: ${liveCustomerErrandToast.assignedCourierName}`
+                    : 'متابعة مباشرة لطلب التوصيل'}
                 </div>
                 {liveCustomerErrandToast.finalCustomerFee > 0 && (
                   <div className="text-xs font-extrabold text-[#C86D24]">
@@ -12439,6 +12783,10 @@ function SanadStoreApp() {
               <X className="w-4 h-4" />
             </button>
           </div>
+          <ServiceProgressMapStepper
+            journey={resolveErrandJourney(liveCustomerErrandToast)}
+            variant="toast"
+          />
           <button
             type="button"
             onClick={() => {
@@ -12451,7 +12799,7 @@ function SanadStoreApp() {
                 updatedAt: serverTimestamp(),
               }).catch(() => {});
             }}
-            className="w-full px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition-colors cursor-pointer"
+            className="w-full px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition-colors cursor-pointer"
           >
             متابعة حالة الطلب ←
           </button>
@@ -12670,61 +13018,64 @@ function SanadStoreApp() {
         </div>
       )}
 
-      {/* Live Order Status Update Toast Banner */}
-      {activeToastSlot === 'order_status' && liveOrderStatusToast && (
-        <div
-          role="status"
-          aria-live="polite"
-          className={`fixed left-4 right-4 sm:right-auto sm:w-96 z-40 rounded-2xl bg-white text-[#13202C] border border-sky-200 shadow-2xl p-4 space-y-3 ${
-            showMobileCartBar ? 'bottom-24 md:bottom-6' : 'bottom-5 sm:bottom-6'
-          }`}
-        >
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex items-start gap-2.5 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-sky-100 text-sky-700 border border-sky-200 flex items-center justify-center shrink-0">
-                <Truck className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-[11px] font-bold text-sky-700">
-                  تحديث فوري لحالة طلبك
+      {/* Live Order Status Update Toast Banner with Animated Journey Map */}
+      {activeToastSlot === 'order_status' && liveOrderStatusToast && (() => {
+        const orderJourney = resolveOrderJourney(liveOrderStatusToast);
+        return (
+          <div
+            role="status"
+            aria-live="polite"
+            className={`fixed left-4 right-4 sm:right-auto sm:w-[420px] z-40 rounded-2xl bg-white text-[#13202C] border border-amber-300 shadow-2xl p-4 space-y-3 ${
+              showMobileCartBar ? 'bottom-24 md:bottom-6' : 'bottom-5 sm:bottom-6'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-amber-100 text-[#C86D24] border border-amber-200 flex items-center justify-center shrink-0">
+                  <Truck className="w-5 h-5" />
                 </div>
-                <div className="text-sm font-bold text-[#13202C] mt-0.5 flex items-center gap-1.5 flex-wrap">
-                  <span>طلب</span>
-                  <span className="font-mono-nums text-[#C86D24]">
-                    #{liveOrderStatusToast.orderNumber}
-                  </span>
+                <div className="min-w-0">
+                  <div className="text-[11px] font-bold text-[#C86D24]">
+                    {orderJourney.serviceNameAr} · متابعة فورية
+                  </div>
+                  <div className="text-sm font-extrabold text-[#13202C] mt-0.5 flex items-center gap-1.5 flex-wrap">
+                    <span>طلب</span>
+                    <span className="font-mono-nums text-[#C86D24]">
+                      #{liveOrderStatusToast.orderNumber}
+                    </span>
+                    {orderJourney.currentSubtitle && (
+                      <span className="text-[11px] font-semibold text-slate-500 truncate">
+                        · {orderJourney.currentSubtitle}
+                      </span>
+                    )}
+                  </div>
                 </div>
-                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  أصبحت الحالة الآن:{' '}
-                  <strong className="text-[#13202C]">
-                    {ORDER_STATUS_META[liveOrderStatusToast.status].label}
-                  </strong>
-                </p>
               </div>
+              <button
+                type="button"
+                onClick={() => setLiveOrderStatusToast(null)}
+                aria-label="إغلاق إشعار حالة الطلب"
+                className="p-1 text-slate-400 hover:text-[#13202C] rounded cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setLiveOrderStatusToast(null)}
-              aria-label="إغلاق إشعار حالة الطلب"
-              className="p-1 text-slate-400 hover:text-[#13202C] rounded cursor-pointer shrink-0"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <ServiceProgressMapStepper journey={orderJourney} variant="toast" />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setLiveOrderStatusToast(null);
+                  handleOpenOrderTrackingAlert();
+                }}
+                className="w-full px-3 py-2.5 rounded-xl bg-[#C86D24] hover:bg-[#AE5D1D] text-white text-xs font-extrabold transition-colors whitespace-nowrap cursor-pointer"
+              >
+                تتبع الطلب على الخريطة الحية
+              </button>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setLiveOrderStatusToast(null);
-                handleOpenOrderTrackingAlert();
-              }}
-              className="w-full px-3 py-2 rounded-xl bg-[#C86D24] hover:bg-[#AE5D1D] text-white text-xs font-bold transition-colors whitespace-nowrap cursor-pointer"
-            >
-              تتبع الطلب الآن
-            </button>
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* 24-Hour Abandoned Cart Reminder Toast */}
       {activeToastSlot === 'abandoned_cart' && abandonedCartToast && !cartOpen && (
@@ -13027,6 +13378,14 @@ function SanadStoreApp() {
 
       {/* Global Rain Weather Falling Effect + Entry Alert Modal */}
       <RainWeatherOverlay suppressEntryModal={showWelcomeFamilyBanner} />
+
+      {/* Owner-Controlled Christmas Snow, Santa & Sleigh, and Interactive Gift Wheel */}
+      <ChristmasFestiveOverlay
+        userUid={firebaseUser?.uid ?? null}
+        suppressEntryModal={showWelcomeFamilyBanner}
+        onRequestAuth={openLoginFromGuest}
+        onOpenCart={() => setCartOpen(true)}
+      />
 
       {/* PWA App Update Ready Banner */}
       <AppUpdateBanner />

@@ -22,7 +22,7 @@ import {
   Star,
   X,
 } from 'lucide-react';
-import { CarMapPin } from '../types';
+import { CarMapPin, resolveSanadCarVehicleType, SANAD_CAR_VEHICLE_TYPE_META } from '../types';
 import {
   formatCoordinatesAr,
   getGoogleMapsApiKey,
@@ -92,46 +92,71 @@ function MatrouhRouteOverlay({
   const routesLib = useMapsLibrary('routes');
   const polylinesRef = useRef<google.maps.Polyline[]>([]);
   const callbackRef = useRef(onRouteComputed);
+  const lastEmittedKeyRef = useRef<string>('');
   callbackRef.current = onRouteComputed;
 
+  const originLat = origin && Number.isFinite(origin.lat) ? origin.lat : null;
+  const originLng = origin && Number.isFinite(origin.lng) ? origin.lng : null;
+  const destLat = destination && Number.isFinite(destination.lat) ? destination.lat : null;
+  const destLng = destination && Number.isFinite(destination.lng) ? destination.lng : null;
+
   useEffect(() => {
+    const emitIfChanged = (next: RouteComputationResult | null) => {
+      const key = next ? `${next.distanceKm}|${next.durationMin}|${next.source}` : 'null';
+      if (lastEmittedKeyRef.current === key) return;
+      lastEmittedKeyRef.current = key;
+      callbackRef.current?.(next);
+    };
+
     // Clear existing polylines
-    polylinesRef.current.forEach((p) => p.setMap(null));
+    polylinesRef.current.forEach((p) => {
+      try {
+        p.setMap(null);
+      } catch {
+        // Ignore cleanup errors
+      }
+    });
     polylinesRef.current = [];
 
-    if (!origin || !destination) {
-      callbackRef.current?.(null);
+    if (originLat === null || originLng === null || destLat === null || destLng === null) {
+      emitIfChanged(null);
       return;
     }
 
+    const originPt: LatLngPoint = { lat: originLat, lng: originLng };
+    const destPt: LatLngPoint = { lat: destLat, lng: destLng };
     let cancelled = false;
 
     const fallbackEstimate = () => {
       if (cancelled) return;
-      const straightKm = haversineDistanceKm(origin, destination);
+      const straightKm = haversineDistanceKm(originPt, destPt);
       const roadEstimateKm = Math.max(0.2, Math.round(straightKm * 1.25 * 100) / 100);
       const estMin = Math.max(3, Math.round((roadEstimateKm / 30) * 60));
-      callbackRef.current?.({
+      emitIfChanged({
         distanceKm: roadEstimateKm,
         durationMin: estMin,
         source: 'estimated',
       });
       if (map && typeof google !== 'undefined' && google.maps?.Polyline) {
-        const dashedLine = new google.maps.Polyline({
-          path: [origin, destination],
-          geodesic: true,
-          strokeColor,
-          strokeOpacity: Math.min(strokeOpacity, 0.85),
-          strokeWeight: Math.max(4, strokeWeight - 1),
-        });
-        dashedLine.setMap(map);
-        polylinesRef.current = [dashedLine];
+        try {
+          const dashedLine = new google.maps.Polyline({
+            path: [originPt, destPt],
+            geodesic: true,
+            strokeColor,
+            strokeOpacity: Math.min(strokeOpacity, 0.85),
+            strokeWeight: Math.max(4, strokeWeight - 1),
+          });
+          dashedLine.setMap(map);
+          polylinesRef.current = [dashedLine];
 
-        if (autoFitBounds) {
-          const bounds = new google.maps.LatLngBounds();
-          bounds.extend(origin);
-          bounds.extend(destination);
-          map.fitBounds(bounds, 56);
+          if (autoFitBounds && google.maps?.LatLngBounds) {
+            const bounds = new google.maps.LatLngBounds();
+            bounds.extend(originPt);
+            bounds.extend(destPt);
+            map.fitBounds(bounds, 56);
+          }
+        } catch {
+          // Non-fatal fallback polyline error
         }
       }
     };
@@ -172,8 +197,8 @@ function MatrouhRouteOverlay({
     }
 
     RouteClass.computeRoutes({
-      origin: { lat: origin.lat, lng: origin.lng },
-      destination: { lat: destination.lat, lng: destination.lng },
+      origin: originPt,
+      destination: destPt,
       travelMode: 'DRIVING',
       fields: ['path', 'distanceMeters', 'durationMillis', 'viewport'],
     })
@@ -185,21 +210,27 @@ function MatrouhRouteOverlay({
           return;
         }
 
-        if (typeof primaryRoute.createPolylines === 'function') {
-          const newPolylines = primaryRoute.createPolylines();
-          newPolylines.forEach((polyline) => {
-            polyline.setOptions({
-              strokeColor,
-              strokeOpacity,
-              strokeWeight,
-            });
-            polyline.setMap(map);
-          });
-          polylinesRef.current = newPolylines;
-        }
+        try {
+          if (typeof primaryRoute.createPolylines === 'function') {
+            const newPolylines = primaryRoute.createPolylines();
+            if (Array.isArray(newPolylines)) {
+              newPolylines.forEach((polyline) => {
+                polyline.setOptions({
+                  strokeColor,
+                  strokeOpacity,
+                  strokeWeight,
+                });
+                polyline.setMap(map);
+              });
+              polylinesRef.current = newPolylines;
+            }
+          }
 
-        if (autoFitBounds && primaryRoute.viewport) {
-          map.fitBounds(primaryRoute.viewport, 56);
+          if (autoFitBounds && primaryRoute.viewport) {
+            map.fitBounds(primaryRoute.viewport, 56);
+          }
+        } catch {
+          // Non-fatal polyline render error
         }
 
         const meters = primaryRoute.distanceMeters ?? 0;
@@ -207,13 +238,13 @@ function MatrouhRouteOverlay({
         const distanceKm =
           meters > 0
             ? Math.max(0.1, Math.round((meters / 1000) * 100) / 100)
-            : Math.max(0.2, Math.round(haversineDistanceKm(origin, destination) * 1.25 * 100) / 100);
+            : Math.max(0.2, Math.round(haversineDistanceKm(originPt, destPt) * 1.25 * 100) / 100);
         const durationMin =
           millis > 0
             ? Math.max(2, Math.round(millis / 60000))
             : Math.max(3, Math.round((distanceKm / 30) * 60));
 
-        callbackRef.current?.({
+        emitIfChanged({
           distanceKm,
           durationMin,
           source: 'routes_api',
@@ -228,10 +259,27 @@ function MatrouhRouteOverlay({
 
     return () => {
       cancelled = true;
-      polylinesRef.current.forEach((p) => p.setMap(null));
+      polylinesRef.current.forEach((p) => {
+        try {
+          p.setMap(null);
+        } catch {
+          // Ignore cleanup errors
+        }
+      });
       polylinesRef.current = [];
     };
-  }, [routesLib, map, origin, destination, strokeColor, strokeOpacity, strokeWeight, autoFitBounds]);
+  }, [
+    routesLib,
+    map,
+    originLat,
+    originLng,
+    destLat,
+    destLng,
+    strokeColor,
+    strokeOpacity,
+    strokeWeight,
+    autoFitBounds,
+  ]);
 
   return null;
 }
@@ -255,64 +303,93 @@ function LiveDriverApproachRouteOverlay({
   const polylinesRef = useRef<google.maps.Polyline[]>([]);
   const lastComputedDriverRef = useRef<LatLngPoint | null>(null);
   const lastComputedTargetRef = useRef<LatLngPoint | null>(null);
+  const lastComputedWithApiRef = useRef<boolean>(false);
+  const lastEmittedKeyRef = useRef<string>('');
   const callbackRef = useRef(onComputed);
   callbackRef.current = onComputed;
 
+  const driverLat = driverLocation && Number.isFinite(driverLocation.lat) ? driverLocation.lat : null;
+  const driverLng = driverLocation && Number.isFinite(driverLocation.lng) ? driverLocation.lng : null;
+  const targetLat = targetPoint && Number.isFinite(targetPoint.lat) ? targetPoint.lat : null;
+  const targetLng = targetPoint && Number.isFinite(targetPoint.lng) ? targetPoint.lng : null;
+
   useEffect(() => {
-    if (!driverLocation || !targetPoint) {
-      polylinesRef.current.forEach((p) => p.setMap(null));
+    const emitIfChanged = (next: RouteComputationResult | null) => {
+      const key = next ? `${next.distanceKm}|${next.durationMin}|${next.source}` : 'null';
+      if (lastEmittedKeyRef.current === key) return;
+      lastEmittedKeyRef.current = key;
+      callbackRef.current(next);
+    };
+
+    const clearPolylines = () => {
+      polylinesRef.current.forEach((p) => {
+        try {
+          p.setMap(null);
+        } catch {
+          // Ignore cleanup errors
+        }
+      });
       polylinesRef.current = [];
+    };
+
+    if (driverLat === null || driverLng === null || targetLat === null || targetLng === null) {
+      clearPolylines();
       lastComputedDriverRef.current = null;
       lastComputedTargetRef.current = null;
-      callbackRef.current(null);
+      lastComputedWithApiRef.current = false;
+      emitIfChanged(null);
       return;
     }
+
+    const driverPt: LatLngPoint = { lat: driverLat, lng: driverLng };
+    const targetPt: LatLngPoint = { lat: targetLat, lng: targetLng };
+    const hasApi = Boolean(routesLib && map);
 
     // Throttle Routes API calls if driver moved < 150m and target didn't change
     const prevDriver = lastComputedDriverRef.current;
     const prevTarget = lastComputedTargetRef.current;
     const targetSame =
       prevTarget &&
-      Math.abs(prevTarget.lat - targetPoint.lat) < 0.0002 &&
-      Math.abs(prevTarget.lng - targetPoint.lng) < 0.0002;
-    const driverShiftKm = prevDriver ? haversineDistanceKm(prevDriver, driverLocation) : Infinity;
+      Math.abs(prevTarget.lat - targetPt.lat) < 0.0002 &&
+      Math.abs(prevTarget.lng - targetPt.lng) < 0.0002;
+    const driverShiftKm = prevDriver ? haversineDistanceKm(prevDriver, driverPt) : Infinity;
 
-    if (targetSame && driverShiftKm < 0.15 && polylinesRef.current.length > 0) {
+    if (targetSame && driverShiftKm < 0.15 && (!hasApi || lastComputedWithApiRef.current)) {
       return;
     }
 
-    lastComputedDriverRef.current = driverLocation;
-    lastComputedTargetRef.current = targetPoint;
+    lastComputedDriverRef.current = driverPt;
+    lastComputedTargetRef.current = targetPt;
+    lastComputedWithApiRef.current = hasApi;
 
     let cancelled = false;
-
-    const clearPolylines = () => {
-      polylinesRef.current.forEach((p) => p.setMap(null));
-      polylinesRef.current = [];
-    };
 
     const drawFallback = () => {
       if (cancelled) return;
       clearPolylines();
-      const straightKm = haversineDistanceKm(driverLocation, targetPoint);
+      const straightKm = haversineDistanceKm(driverPt, targetPt);
       const roadEstimateKm = Math.max(0.1, Math.round(straightKm * 1.25 * 100) / 100);
       const estMin = Math.max(1, Math.round((roadEstimateKm / 30) * 60));
-      callbackRef.current({
+      emitIfChanged({
         distanceKm: roadEstimateKm,
         durationMin: estMin,
         source: 'estimated',
       });
       if (map && typeof google !== 'undefined' && google.maps?.Polyline) {
-        const line = new google.maps.Polyline({
-          path: [driverLocation, targetPoint],
-          geodesic: true,
-          strokeColor: '#059669',
-          strokeOpacity: 0.9,
-          strokeWeight: 5,
-          zIndex: 20,
-        });
-        line.setMap(map);
-        polylinesRef.current = [line];
+        try {
+          const line = new google.maps.Polyline({
+            path: [driverPt, targetPt],
+            geodesic: true,
+            strokeColor: '#059669',
+            strokeOpacity: 0.9,
+            strokeWeight: 5,
+            zIndex: 20,
+          });
+          line.setMap(map);
+          polylinesRef.current = [line];
+        } catch {
+          // Ignore fallback polyline error
+        }
       }
     };
 
@@ -350,8 +427,8 @@ function LiveDriverApproachRouteOverlay({
     }
 
     RouteClass.computeRoutes({
-      origin: { lat: driverLocation.lat, lng: driverLocation.lng },
-      destination: { lat: targetPoint.lat, lng: targetPoint.lng },
+      origin: driverPt,
+      destination: targetPt,
       travelMode: 'DRIVING',
       fields: ['path', 'distanceMeters', 'durationMillis'],
     })
@@ -363,31 +440,37 @@ function LiveDriverApproachRouteOverlay({
           return;
         }
         clearPolylines();
-        if (typeof primaryRoute.createPolylines === 'function') {
-          const newPolylines = primaryRoute.createPolylines();
-          newPolylines.forEach((polyline) => {
-            polyline.setOptions({
-              strokeColor: '#059669',
-              strokeOpacity: 0.95,
-              strokeWeight: 6,
-              zIndex: 25,
-            });
-            polyline.setMap(map);
-          });
-          polylinesRef.current = newPolylines;
+        try {
+          if (typeof primaryRoute.createPolylines === 'function') {
+            const newPolylines = primaryRoute.createPolylines();
+            if (Array.isArray(newPolylines)) {
+              newPolylines.forEach((polyline) => {
+                polyline.setOptions({
+                  strokeColor: '#059669',
+                  strokeOpacity: 0.95,
+                  strokeWeight: 6,
+                  zIndex: 25,
+                });
+                polyline.setMap(map);
+              });
+              polylinesRef.current = newPolylines;
+            }
+          }
+        } catch {
+          // Ignore polyline render error
         }
         const meters = primaryRoute.distanceMeters ?? 0;
         const millis = primaryRoute.durationMillis ?? 0;
         const distanceKm =
           meters > 0
             ? Math.max(0.1, Math.round((meters / 1000) * 100) / 100)
-            : Math.max(0.1, Math.round(haversineDistanceKm(driverLocation, targetPoint) * 1.25 * 100) / 100);
+            : Math.max(0.1, Math.round(haversineDistanceKm(driverPt, targetPt) * 1.25 * 100) / 100);
         const durationMin =
           millis > 0
             ? Math.max(1, Math.round(millis / 60000))
             : Math.max(1, Math.round((distanceKm / 30) * 60));
 
-        callbackRef.current({
+        emitIfChanged({
           distanceKm,
           durationMin,
           source: 'routes_api',
@@ -403,11 +486,17 @@ function LiveDriverApproachRouteOverlay({
     return () => {
       cancelled = true;
     };
-  }, [routesLib, map, driverLocation, targetPoint]);
+  }, [routesLib, map, driverLat, driverLng, targetLat, targetLng]);
 
   useEffect(() => {
     return () => {
-      polylinesRef.current.forEach((p) => p.setMap(null));
+      polylinesRef.current.forEach((p) => {
+        try {
+          p.setMap(null);
+        } catch {
+          // Ignore cleanup errors
+        }
+      });
       polylinesRef.current = [];
     };
   }, []);
@@ -421,24 +510,39 @@ function LiveDriverBreadcrumbTrail({ points }: { points: LatLngPoint[] }) {
 
   useEffect(() => {
     if (lineRef.current) {
-      lineRef.current.setMap(null);
+      try {
+        lineRef.current.setMap(null);
+      } catch {
+        // Ignore cleanup errors
+      }
       lineRef.current = null;
     }
     if (!map || points.length < 2 || typeof google === 'undefined' || !google.maps?.Polyline) {
       return;
     }
-    const trail = new google.maps.Polyline({
-      path: points,
-      geodesic: true,
-      strokeColor: '#0EA5E9',
-      strokeOpacity: 0.85,
-      strokeWeight: 5,
-      zIndex: 18,
-    });
-    trail.setMap(map);
-    lineRef.current = trail;
+    let trail: google.maps.Polyline | null = null;
+    try {
+      trail = new google.maps.Polyline({
+        path: points,
+        geodesic: true,
+        strokeColor: '#0EA5E9',
+        strokeOpacity: 0.85,
+        strokeWeight: 5,
+        zIndex: 18,
+      });
+      trail.setMap(map);
+      lineRef.current = trail;
+    } catch {
+      trail = null;
+    }
     return () => {
-      trail.setMap(null);
+      if (trail) {
+        try {
+          trail.setMap(null);
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
       if (lineRef.current === trail) lineRef.current = null;
     };
   }, [map, points]);
@@ -464,72 +568,98 @@ function LiveTrackingCameraController({
   const map = useMap();
   const hasAutoFittedRef = useRef(false);
 
+  const driverLat = driverLocation && Number.isFinite(driverLocation.lat) ? driverLocation.lat : null;
+  const driverLng = driverLocation && Number.isFinite(driverLocation.lng) ? driverLocation.lng : null;
+  const pickupLat = pickup && Number.isFinite(pickup.lat) ? pickup.lat : null;
+  const pickupLng = pickup && Number.isFinite(pickup.lng) ? pickup.lng : null;
+  const dropoffLat = dropoff && Number.isFinite(dropoff.lat) ? dropoff.lat : null;
+  const dropoffLng = dropoff && Number.isFinite(dropoff.lng) ? dropoff.lng : null;
+
   // Auto-fit once when live tracking begins and driver coordinates arrive
   useEffect(() => {
     if (!liveTrackingActive) {
       hasAutoFittedRef.current = false;
       return;
     }
-    if (!map || !driverLocation || hasAutoFittedRef.current) return;
+    if (!map || driverLat === null || driverLng === null || hasAutoFittedRef.current) return;
     if (typeof google === 'undefined' || !google.maps?.LatLngBounds) return;
 
-    const bounds = new google.maps.LatLngBounds();
-    bounds.extend(driverLocation);
-    if (pickup) bounds.extend(pickup);
-    if (dropoff) bounds.extend(dropoff);
-    map.fitBounds(bounds, { top: 88, bottom: 72, left: 48, right: 48 });
-    hasAutoFittedRef.current = true;
-  }, [map, liveTrackingActive, driverLocation, pickup, dropoff]);
+    try {
+      const bounds = new google.maps.LatLngBounds();
+      bounds.extend({ lat: driverLat, lng: driverLng });
+      if (pickupLat !== null && pickupLng !== null) bounds.extend({ lat: pickupLat, lng: pickupLng });
+      if (dropoffLat !== null && dropoffLng !== null) bounds.extend({ lat: dropoffLat, lng: dropoffLng });
+      map.fitBounds(bounds, { top: 88, bottom: 72, left: 48, right: 48 });
+      hasAutoFittedRef.current = true;
+    } catch {
+      // Non-fatal camera fit error
+    }
+  }, [map, liveTrackingActive, driverLat, driverLng, pickupLat, pickupLng, dropoffLat, dropoffLng]);
 
   // Smooth pan when Follow Driver mode is active
   useEffect(() => {
-    if (!map || !liveTrackingActive || !followDriver || !driverLocation) return;
-    map.panTo(driverLocation);
-    const z = map.getZoom() ?? 14;
-    if (z < 15) {
-      map.setZoom(15);
+    if (!map || !liveTrackingActive || !followDriver || driverLat === null || driverLng === null) return;
+    try {
+      map.panTo({ lat: driverLat, lng: driverLng });
+      const z = map.getZoom() ?? 14;
+      if (z < 15) {
+        map.setZoom(15);
+      }
+    } catch {
+      // Non-fatal pan error
     }
-  }, [map, liveTrackingActive, followDriver, driverLocation]);
+  }, [map, liveTrackingActive, followDriver, driverLat, driverLng]);
 
   // Manual "Fit All" button trigger
   useEffect(() => {
     if (!map || fitTrigger === 0) return;
     if (typeof google === 'undefined' || !google.maps?.LatLngBounds) return;
-    const bounds = new google.maps.LatLngBounds();
-    let count = 0;
-    if (driverLocation) {
-      bounds.extend(driverLocation);
-      count++;
+    try {
+      const bounds = new google.maps.LatLngBounds();
+      let count = 0;
+      if (driverLat !== null && driverLng !== null) {
+        bounds.extend({ lat: driverLat, lng: driverLng });
+        count++;
+      }
+      if (pickupLat !== null && pickupLng !== null) {
+        bounds.extend({ lat: pickupLat, lng: pickupLng });
+        count++;
+      }
+      if (dropoffLat !== null && dropoffLng !== null) {
+        bounds.extend({ lat: dropoffLat, lng: dropoffLng });
+        count++;
+      }
+      if (count >= 2) {
+        map.fitBounds(bounds, { top: 88, bottom: 72, left: 48, right: 48 });
+      } else if (driverLat !== null && driverLng !== null) {
+        map.panTo({ lat: driverLat, lng: driverLng });
+        map.setZoom(15);
+      }
+    } catch {
+      // Non-fatal camera fit error
     }
-    if (pickup) {
-      bounds.extend(pickup);
-      count++;
-    }
-    if (dropoff) {
-      bounds.extend(dropoff);
-      count++;
-    }
-    if (count >= 2) {
-      map.fitBounds(bounds, { top: 88, bottom: 72, left: 48, right: 48 });
-    } else if (driverLocation) {
-      map.panTo(driverLocation);
-      map.setZoom(15);
-    }
-  }, [map, fitTrigger, driverLocation, pickup, dropoff]);
+  }, [map, fitTrigger, driverLat, driverLng, pickupLat, pickupLng, dropoffLat, dropoffLng]);
 
   return null;
 }
 
 function MapCameraController({ focusPoint }: { focusPoint: LatLngPoint | null }) {
   const map = useMap();
+  const focusLat = focusPoint && Number.isFinite(focusPoint.lat) ? focusPoint.lat : null;
+  const focusLng = focusPoint && Number.isFinite(focusPoint.lng) ? focusPoint.lng : null;
+
   useEffect(() => {
-    if (!map || !focusPoint) return;
-    map.panTo(focusPoint);
-    const currentZoom = map.getZoom() ?? 13;
-    if (currentZoom < 14) {
-      map.setZoom(14);
+    if (!map || focusLat === null || focusLng === null) return;
+    try {
+      map.panTo({ lat: focusLat, lng: focusLng });
+      const currentZoom = map.getZoom() ?? 13;
+      if (currentZoom < 14) {
+        map.setZoom(14);
+      }
+    } catch {
+      // Non-fatal pan error
     }
-  }, [map, focusPoint]);
+  }, [map, focusLat, focusLng]);
   return null;
 }
 
@@ -766,22 +896,41 @@ export function SanadCarMap({
 
   const handleApproachRouteComputed = useCallback(
     (res: RouteComputationResult | null) => {
-      setApproachRoute(res);
+      setApproachRoute((prev) => {
+        if (prev === res) return prev;
+        if (
+          prev &&
+          res &&
+          prev.distanceKm === res.distanceKm &&
+          prev.durationMin === res.durationMin &&
+          prev.source === res.source
+        ) {
+          return prev;
+        }
+        return res;
+      });
       onDriverApproachRouteComputed?.(res);
     },
     [onDriverApproachRouteComputed]
   );
 
+  const validPickup =
+    pickup && Number.isFinite(pickup.lat) && Number.isFinite(pickup.lng) ? pickup : null;
+  const validDropoff =
+    dropoff && Number.isFinite(dropoff.lat) && Number.isFinite(dropoff.lng) ? dropoff : null;
+
   const validActiveDriverLocation =
     activeDriverLocation &&
+    Number.isFinite(activeDriverLocation.lat) &&
+    Number.isFinite(activeDriverLocation.lng) &&
     isInsideMatrouhGovernorate(activeDriverLocation.lat, activeDriverLocation.lng)
       ? activeDriverLocation
       : null;
 
   const liveApproachTarget = liveTrackingActive
     ? liveTrackingStage === 'in_progress'
-      ? dropoff
-      : pickup
+      ? validDropoff
+      : validPickup
     : null;
 
   const liveStageTitle =
@@ -851,7 +1000,7 @@ export function SanadCarMap({
           <GoogleMap
             mapId="DEMO_MAP_ID"
             internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
-            defaultCenter={pickup ?? MATROUH_DEFAULT_CENTER}
+            defaultCenter={validPickup ?? MATROUH_DEFAULT_CENTER}
             defaultZoom={13}
             gestureHandling="greedy"
             streetViewControl={false}
@@ -869,16 +1018,16 @@ export function SanadCarMap({
             <LiveTrackingCameraController
               liveTrackingActive={liveTrackingActive}
               driverLocation={validActiveDriverLocation}
-              pickup={pickup}
-              dropoff={dropoff}
+              pickup={validPickup}
+              dropoff={validDropoff}
               followDriver={followDriver}
               fitTrigger={fitTrigger}
             />
 
             {/* Modern Routes API polyline & distance/ETA computation (Pickup -> Dropoff) */}
             <MatrouhRouteOverlay
-              origin={pickup}
-              destination={dropoff}
+              origin={validPickup}
+              destination={validDropoff}
               strokeColor="#C86D24"
               strokeOpacity={liveTrackingActive && validActiveDriverLocation ? 0.55 : 0.95}
               strokeWeight={liveTrackingActive && validActiveDriverLocation ? 5 : 6}
@@ -902,36 +1051,47 @@ export function SanadCarMap({
 
             {/* Online available Sanad Car drivers on the map (hidden during confirmed live tracking for visual clarity) */}
             {!liveTrackingActive &&
-              onlineCars.map((car) => {
-                const isSelected = car.driverUid === selectedCarId;
-                return (
-                  <AdvancedMarker
-                    key={car.driverUid}
-                    position={{ lat: car.lat, lng: car.lng }}
-                    zIndex={isSelected ? 40 : 20}
-                    onClick={() => onSelectCar(isSelected ? null : car)}
-                    title={`${car.carBrandModel} — ${car.driverName}`}
-                  >
-                    <div
-                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border-2 shadow-lg transition-transform cursor-pointer ${
-                        isSelected
-                          ? 'bg-[#C86D24] text-white border-white scale-110'
-                          : 'bg-[#13202C] text-white border-emerald-400 hover:scale-105'
-                      }`}
+              onlineCars
+                .filter((car) => Number.isFinite(car.lat) && Number.isFinite(car.lng))
+                .map((car) => {
+                  const isSelected = car.driverUid === selectedCarId;
+                  const vType = resolveSanadCarVehicleType(car.vehicleType);
+                  const vMeta = SANAD_CAR_VEHICLE_TYPE_META[vType];
+                  const isTaxi = vType === 'taxi';
+                  return (
+                    <AdvancedMarker
+                      key={car.driverUid}
+                      position={{ lat: car.lat, lng: car.lng }}
+                      zIndex={isSelected ? 40 : 20}
+                      onClick={() => onSelectCar(isSelected ? null : car)}
+                      title={`${vMeta.label} — ${car.carBrandModel} — ${car.driverName}`}
                     >
-                      <Car className="w-3.5 h-3.5 shrink-0" />
-                      <span className="text-[11px] font-extrabold whitespace-nowrap max-w-[100px] truncate">
-                        {car.carBrandModel}
-                      </span>
-                    </div>
-                  </AdvancedMarker>
-                );
-              })}
+                      <div
+                        className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border-2 shadow-lg transition-transform cursor-pointer ${
+                          isSelected
+                            ? 'bg-[#C86D24] text-white border-white scale-110'
+                            : isTaxi
+                              ? 'bg-amber-400 text-[#13202C] border-[#13202C] hover:scale-105'
+                              : 'bg-[#13202C] text-white border-emerald-400 hover:scale-105'
+                        }`}
+                      >
+                        <Car className="w-3.5 h-3.5 shrink-0" />
+                        <span className="text-[10px] font-black whitespace-nowrap">
+                          {vMeta.shortLabel}
+                        </span>
+                        <span className="opacity-50">·</span>
+                        <span className="text-[11px] font-extrabold whitespace-nowrap max-w-[90px] truncate">
+                          {car.carBrandModel}
+                        </span>
+                      </div>
+                    </AdvancedMarker>
+                  );
+                })}
 
             {/* Customer Pickup Marker */}
-            {pickup && (
+            {validPickup && (
               <AdvancedMarker
-                position={pickup}
+                position={validPickup}
                 zIndex={35}
                 title="موقع الانطلاق"
               >
@@ -945,9 +1105,9 @@ export function SanadCarMap({
             )}
 
             {/* Customer Dropoff Marker */}
-            {dropoff && (
+            {validDropoff && (
               <AdvancedMarker
-                position={dropoff}
+                position={validDropoff}
                 zIndex={36}
                 title="الوجهة المطلوبة"
               >
@@ -1108,8 +1268,18 @@ export function SanadCarMap({
             <div className="absolute bottom-4 end-3 z-10 w-[265px] max-w-[calc(100%-24px)] rounded-xl bg-white border border-slate-200 shadow-xl p-3 space-y-2">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="text-xs font-extrabold text-[#13202C] truncate">
-                    كابتن {selectedCar.driverName}
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-extrabold text-[#13202C] truncate">
+                      كابتن {selectedCar.driverName}
+                    </span>
+                    <span
+                      className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded border shrink-0 ${
+                        SANAD_CAR_VEHICLE_TYPE_META[resolveSanadCarVehicleType(selectedCar.vehicleType)]
+                          .badgeClass
+                      }`}
+                    >
+                      {SANAD_CAR_VEHICLE_TYPE_META[resolveSanadCarVehicleType(selectedCar.vehicleType)].label}
+                    </span>
                   </div>
                   <div className="text-[11px] text-slate-600 truncate">
                     {selectedCar.carBrandModel} ({selectedCar.carYear}) • {selectedCar.carColor}
@@ -1129,15 +1299,15 @@ export function SanadCarMap({
                 <span className="inline-flex items-center gap-1 font-bold text-amber-700">
                   <Star className="w-3 h-3 fill-amber-400 text-amber-500" />
                   {selectedCar.ratingCount > 0
-                    ? `${selectedCar.ratingAvg.toFixed(1)} (${selectedCar.ratingCount})`
+                    ? `${Number(selectedCar.ratingAvg || 0).toFixed(1)} (${selectedCar.ratingCount})`
                     : 'جديد'}
                 </span>
               </div>
-              {pickup && (
+              {validPickup && Number.isFinite(selectedCar.lat) && Number.isFinite(selectedCar.lng) && (
                 <div className="text-[11px] text-emerald-700 font-semibold">
                   يبعد تقريباً{' '}
                   <span className="font-mono-nums font-extrabold">
-                    {haversineDistanceKm(pickup, { lat: selectedCar.lat, lng: selectedCar.lng }).toFixed(1)} كم
+                    {haversineDistanceKm(validPickup, { lat: selectedCar.lat, lng: selectedCar.lng }).toFixed(1)} كم
                   </span>{' '}
                   عن موقعك
                 </div>

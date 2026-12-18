@@ -109,13 +109,19 @@ function getTodayIso(): string {
 
 function getTimestampMillis(ts: unknown): number {
   if (!ts) return 0;
-  if (typeof ts === 'object' && ts !== null && 'toMillis' in ts) {
-    const fn = (ts as { toMillis?: () => number }).toMillis;
-    if (typeof fn === 'function') return fn();
-  }
-  if (typeof ts === 'object' && ts !== null && 'seconds' in ts) {
-    const secs = (ts as { seconds?: number }).seconds;
-    if (typeof secs === 'number') return secs * 1000;
+  if (typeof ts === 'number' && Number.isFinite(ts)) return ts;
+  if (typeof ts === 'object' && ts !== null) {
+    const obj = ts as { toMillis?: () => number; seconds?: number };
+    if (typeof obj.toMillis === 'function') {
+      try {
+        return obj.toMillis();
+      } catch {
+        // Fallback to seconds below
+      }
+    }
+    if (typeof obj.seconds === 'number' && Number.isFinite(obj.seconds)) {
+      return obj.seconds * 1000;
+    }
   }
   return 0;
 }

@@ -126,7 +126,7 @@ export function UsersActivityManager({
   const [activityTab, setActivityTab] = useState<ActivityModalTab>('orders');
 
   // Controls inside User Detail Modal
-  const [creditLimitInput, setCreditLimitInput] = useState<string>('5000');
+  const [creditLimitInput, setCreditLimitInput] = useState<string>('0');
   const [suspensionReasonInput, setSuspensionReasonInput] = useState<string>('');
   const [busyActionUid, setBusyActionUid] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
@@ -351,10 +351,20 @@ export function UsersActivityManager({
     setSuspensionReasonInput(entry.user.suspensionReason || '');
   }
 
-  async function handleSaveUserCreditLimit(entry: (typeof enrichedUsers)[number]) {
-    const parsed = Math.round(Number(creditLimitInput));
-    if (!Number.isFinite(parsed) || parsed < 500 || parsed > 500000) {
-      showTimedFeedback('error', 'يرجى إدخال حد ائتماني صحيح بين 500 و 500,000 ج.م.');
+  async function handleSaveUserCreditLimit(
+    entry: (typeof enrichedUsers)[number],
+    overrideValue?: number
+  ) {
+    if (!isSiteOwner) {
+      showTimedFeedback('error', 'منح أو تعديل أو إلغاء الحد الائتماني متاح لمالك الموقع فقط.');
+      return;
+    }
+    const parsed =
+      typeof overrideValue === 'number'
+        ? Math.round(overrideValue)
+        : Math.round(Number(creditLimitInput));
+    if (!Number.isFinite(parsed) || (parsed !== 0 && (parsed < 500 || parsed > 500000))) {
+      showTimedFeedback('error', 'يرجى إدخال 0 لإلغاء الحد الائتماني، أو مبلغ بين 500 و 500,000 ج.م.');
       return;
     }
 
@@ -366,7 +376,7 @@ export function UsersActivityManager({
       });
 
       // Keep employeeVerification in sync if the user has a verification record
-      if (entry.verification && (isSiteOwner || !entry.verification.escalatedToOwner)) {
+      if (entry.verification) {
         try {
           await updateDoc(doc(db, 'employeeVerifications', entry.user.uid), {
             approvedCreditLimitEgp: parsed,
@@ -378,9 +388,12 @@ export function UsersActivityManager({
         }
       }
 
+      setCreditLimitInput(String(parsed));
       showTimedFeedback(
         'success',
-        `تم تحديث الحد الائتماني للمستخدم «${entry.user.fullName}» إلى ${formatEGP(parsed)} بنجاح ✓`
+        parsed === 0
+          ? `تم إلغاء الحد الائتماني للمستخدم «${entry.user.fullName}» (0 ج.م) بنجاح ✓`
+          : `تم منح وتحديث الحد الائتماني للمستخدم «${entry.user.fullName}» إلى ${formatEGP(parsed)} بنجاح ✓`
       );
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `users/${entry.user.uid}`);
@@ -1120,51 +1133,76 @@ export function UsersActivityManager({
 
               {/* Management Controls Grid (Credit Limit + Account Suspension + Owner Role Promotion) */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                {/* 1. Credit Limit Control */}
+                {/* 1. Credit Limit Control (Owner-Only Grant / Revoke) */}
                 <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-                  <div className="flex items-center gap-2">
-                    <CreditCard className="w-4 h-4 text-[#C86D24]" />
-                    <h3 className="font-display text-xs sm:text-sm font-extrabold text-[#13202C]">
-                      تغيير الحد الائتماني الشهري للمستخدم
-                    </h3>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <CreditCard className="w-4 h-4 text-[#C86D24]" />
+                      <h3 className="font-display text-xs sm:text-sm font-extrabold text-[#13202C]">
+                        منح / تعديل الحد الائتماني (حصري للمالك)
+                      </h3>
+                    </div>
+                    <span className="font-mono-nums text-[11px] font-bold px-2 py-0.5 rounded bg-slate-100 text-[#13202C]">
+                      الحالي: {formatEGP(selectedEntry.resolvedLimit.totalLimit)}
+                    </span>
                   </div>
 
-                  <div className="flex flex-wrap gap-1.5">
-                    {CREDIT_LIMIT_PRESETS.map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => setCreditLimitInput(String(preset))}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold font-mono-nums cursor-pointer ${
-                          Number(creditLimitInput) === preset
-                            ? 'bg-[#13202C] text-white'
-                            : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                        }`}
-                      >
-                        {preset.toLocaleString('en-US')} ج.م
-                      </button>
-                    ))}
-                  </div>
+                  {isSiteOwner ? (
+                    <>
+                      <div className="flex flex-wrap gap-1.5">
+                        {CREDIT_LIMIT_PRESETS.map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => setCreditLimitInput(String(preset))}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold font-mono-nums cursor-pointer ${
+                              Number(creditLimitInput) === preset
+                                ? 'bg-[#13202C] text-white'
+                                : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                            }`}
+                          >
+                            {preset.toLocaleString('en-US')} ج.م
+                          </button>
+                        ))}
+                      </div>
 
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="number"
-                      min={500}
-                      max={500000}
-                      step={100}
-                      value={creditLimitInput}
-                      onChange={(e) => setCreditLimitInput(e.target.value)}
-                      className="flex-1 px-3 py-2 text-xs font-mono-nums font-bold bg-[#F8F9FA] border border-slate-200 rounded-lg focus:outline-none focus:border-[#C86D24]"
-                    />
-                    <button
-                      type="button"
-                      disabled={busyActionUid === selectedEntry.user.uid}
-                      onClick={() => void handleSaveUserCreditLimit(selectedEntry)}
-                      className="px-4 py-2 rounded-lg bg-[#C86D24] hover:bg-[#AE5D1D] text-white text-xs font-extrabold whitespace-nowrap cursor-pointer disabled:opacity-50"
-                    >
-                      حفظ الحد
-                    </button>
-                  </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="number"
+                          min={0}
+                          max={500000}
+                          step={100}
+                          value={creditLimitInput}
+                          onChange={(e) => setCreditLimitInput(e.target.value)}
+                          placeholder="0 أو 500 - 500000"
+                          className="flex-1 min-w-[120px] px-3 py-2 text-xs font-mono-nums font-bold bg-[#F8F9FA] border border-slate-200 rounded-lg focus:outline-none focus:border-[#C86D24]"
+                        />
+                        <button
+                          type="button"
+                          disabled={busyActionUid === selectedEntry.user.uid}
+                          onClick={() => void handleSaveUserCreditLimit(selectedEntry)}
+                          className="px-4 py-2 rounded-lg bg-[#C86D24] hover:bg-[#AE5D1D] text-white text-xs font-extrabold whitespace-nowrap cursor-pointer disabled:opacity-50"
+                        >
+                          منح / حفظ الحد
+                        </button>
+                        {selectedEntry.resolvedLimit.totalLimit > 0 && (
+                          <button
+                            type="button"
+                            disabled={busyActionUid === selectedEntry.user.uid}
+                            onClick={() => void handleSaveUserCreditLimit(selectedEntry, 0)}
+                            className="px-3 py-2 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-50"
+                          >
+                            إلغاء الحد (0 ج.م)
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <p className="text-xs text-slate-600 bg-amber-50/70 border border-amber-200 rounded-lg px-3 py-2 leading-relaxed">
+                      الحد الائتماني ملغي تلقائياً لأي مشرف أو موظف معتمد، ويتم منحه أو تعديله من
+                      قِبل <strong>مالك الموقع فقط</strong>.
+                    </p>
+                  )}
                 </div>
 
                 {/* 2. Account Suspension & Owner Confirmation Control */}

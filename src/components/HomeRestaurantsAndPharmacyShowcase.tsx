@@ -523,7 +523,8 @@ export function HomePharmacyShowcase({
                 const isBroken = Boolean(brokenImages[product.id]);
                 const displayPrice = calculateFinalUnitPrice(
                   product.basePrice,
-                  paymentMethod
+                  paymentMethod,
+                  product.category
                 );
                 return (
                   <button

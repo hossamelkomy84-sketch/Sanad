@@ -118,11 +118,10 @@ export function WaterTankerDriverPortalPanel({
     myDriverProfile?.status === 'approved' &&
     myDriverProfile?.active === true;
 
-  const activeLiveOrders = useMemo(
-    () =>
-      myAssignedRequests.filter(
-        (r) => r.status === 'driver_accepted' || r.status === 'on_the_way'
-      ),
+  // STRICT RULE: Live GPS sharing MUST NOT activate until the driver finishes filling water
+  // from «الغراب» and confirms departure to the customer (`on_the_way`).
+  const activeGpsOrders = useMemo(
+    () => myAssignedRequests.filter((r) => r.status === 'on_the_way'),
     [myAssignedRequests]
   );
 
@@ -220,7 +219,7 @@ export function WaterTankerDriverPortalPanel({
   };
 
   useEffect(() => {
-    if (!isApprovedActiveDriver || activeLiveOrders.length === 0) {
+    if (!isApprovedActiveDriver || activeGpsOrders.length === 0) {
       setGpsActive(false);
       if (watchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
         navigator.geolocation.clearWatch(watchIdRef.current);
@@ -232,7 +231,7 @@ export function WaterTankerDriverPortalPanel({
 
     watchIdRef.current = navigator.geolocation.watchPosition(
       (pos) => {
-        void broadcastGpsToOrders(pos.coords.latitude, pos.coords.longitude, activeLiveOrders);
+        void broadcastGpsToOrders(pos.coords.latitude, pos.coords.longitude, activeGpsOrders);
       },
       () => {},
       { enableHighAccuracy: true, maximumAge: 8000, timeout: 15000 }
@@ -244,7 +243,7 @@ export function WaterTankerDriverPortalPanel({
         watchIdRef.current = null;
       }
     };
-  }, [isApprovedActiveDriver, activeLiveOrders, broadcastGpsToOrders]);
+  }, [isApprovedActiveDriver, activeGpsOrders, broadcastGpsToOrders]);
 
   const handleManualSyncGps = (req: WaterTankerRequest) => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
@@ -286,12 +285,14 @@ export function WaterTankerDriverPortalPanel({
 
   const driverStats = useMemo(() => {
     const completed = myAssignedRequests.filter((r) => r.status === 'completed');
-    const activeCount = activeLiveOrders.length;
+    const activeCount = myAssignedRequests.filter(
+      (r) => r.status === 'driver_accepted' || r.status === 'on_the_way'
+    ).length;
     const totalGross = completed.reduce((acc, r) => acc + (r.finalPriceEgp || 0), 0);
     const totalAppFee = completed.reduce((acc, r) => acc + (r.appFeeEgp || 0), 0);
     const totalDriverNet = completed.reduce((acc, r) => acc + (r.driverNetEgp || 0), 0);
     return { completedCount: completed.length, activeCount, totalGross, totalAppFee, totalDriverNet };
-  }, [myAssignedRequests, activeLiveOrders.length]);
+  }, [myAssignedRequests]);
 
   const toggleCapacity = (cap: WaterTankerCapacity) => {
     setCapacities((prev) => {
@@ -480,7 +481,7 @@ export function WaterTankerDriverPortalPanel({
       });
       setFeedback({
         type: 'success',
-        text: `تم قبول الطلب #${req.requestNumber} بنجاح! وصل إشعار فوري للعميل بأن عربيتك جاهزة للوصول إليه.`,
+        text: `تم قبول الطلب #${req.requestNumber} بنجاح! املأ المياه من الغراب أولاً، ثم اضغط «تم ملء المياه من الغراب — تفعيل اللوكيشن والتحرك للعميل» ليظهر موقعك المباشر والوقت المتبقي للعميل.`,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
@@ -552,8 +553,8 @@ export function WaterTankerDriverPortalPanel({
         type: 'success',
         text:
           nextStatus === 'on_the_way'
-            ? `تم تحديث الطلب #${req.requestNumber} إلى «في الطريق للعميل» وتفعيل التتبع المباشر لموقع العربية.`
-            : `تم إتمام توصيل الطلب #${req.requestNumber} بنجاح!`,
+            ? `تم تأكيد ملء المياه من الغراب للطلب #${req.requestNumber} — اللوكيشن المباشر مفعّل الآن ويظهر للعميل موقعك والوقت المتبقي للوصول.`
+            : `تم إتمام تفريغ وتوصيل الطلب #${req.requestNumber} وإيقاف بث اللوكيشن بنجاح!`,
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `waterTankerRequests/${req.id}`);
@@ -1142,6 +1143,130 @@ export function WaterTankerDriverPortalPanel({
                     />
                   </div>
 
+                  {/* Staged Post-Fill (الغراب) GPS Workflow Banner */}
+                  {req.status === 'driver_accepted' && (
+                    <div className="rounded-xl bg-amber-50 border border-amber-200 p-3.5 space-y-2.5">
+                      <div className="flex items-start gap-2.5">
+                        <Droplets className="w-4.5 h-4.5 text-amber-700 shrink-0 mt-0.5" />
+                        <div className="space-y-0.5 text-xs">
+                          <div className="font-extrabold text-amber-950">
+                            الخطوة الحالية: ملء المياه من الغراب (اللوكيشن متوقف تلقائياً)
+                          </div>
+                          <p className="text-amber-900 leading-relaxed">
+                            لا يتم تفعيل موقعك للعميل أثناء ملء المياه من الغراب. فور انتهاء الملء
+                            والتحرك للعميل، اضغط الزر التالي لتفعيل اللوكيشن المباشر وإظهار الوقت
+                            المتبقي للعميل.
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busyId === req.id}
+                        onClick={() => handleAdvanceStatus(req, 'on_the_way')}
+                        className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0369A1] hover:bg-[#075985] text-white text-xs sm:text-sm font-extrabold cursor-pointer transition-colors disabled:opacity-60"
+                      >
+                        <LocateFixed className="w-4 h-4" />
+                        <span>
+                          {busyId === req.id
+                            ? 'جاري تفعيل اللوكيشن...'
+                            : 'تم ملء المياه من الغراب — تفعيل اللوكيشن والتحرك للعميل'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+
+                  {req.status === 'on_the_way' && (() => {
+                    const hasCustomerCoords =
+                      Number.isFinite(req.locationLat) &&
+                      Number.isFinite(req.locationLng) &&
+                      (Math.abs(req.locationLat) > 0.001 || Math.abs(req.locationLng) > 0.001);
+                    const hasDriverCoords =
+                      typeof req.driverLat === 'number' &&
+                      typeof req.driverLng === 'number' &&
+                      (Math.abs(req.driverLat) > 0.001 || Math.abs(req.driverLng) > 0.001);
+                    const liveDistMeters =
+                      hasCustomerCoords && hasDriverCoords
+                        ? Math.round(
+                            haversineDistanceKm(
+                              { lat: req.driverLat!, lng: req.driverLng! },
+                              { lat: req.locationLat, lng: req.locationLng }
+                            ) * 1000
+                          )
+                        : null;
+                    const estMinutes =
+                      liveDistMeters !== null
+                        ? Math.max(2, Math.round((liveDistMeters / 1000 / 35) * 60))
+                        : null;
+                    const thresholdMeters =
+                      typeof req.proximityAlertMeters === 'number'
+                        ? req.proximityAlertMeters
+                        : DEFAULT_WATER_TANKER_PROXIMITY_METERS;
+                    const alreadyNotified = Boolean(req.proximityAlertTriggeredAt);
+                    return (
+                      <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3.5 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="inline-flex items-center gap-2 font-extrabold text-emerald-950">
+                            <Radio className="w-4 h-4 text-emerald-600 animate-pulse shrink-0" />
+                            <span>اللوكيشن المباشر مفعّل الآن ويظهر للعميل</span>
+                          </div>
+                          {liveDistMeters !== null && (
+                            <span className="px-2.5 py-1 rounded-lg bg-white border border-emerald-200 text-emerald-900 font-mono-nums font-extrabold text-[11px]">
+                              متبقي {formatProximityDistanceAr(liveDistMeters)}
+                              {estMinutes !== null ? ` · ~${estMinutes} دقيقة` : ''}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={syncingGpsId === req.id}
+                            onClick={() => handleManualSyncGps(req)}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-300 bg-white text-emerald-900 text-xs font-extrabold hover:bg-emerald-100 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                          >
+                            {syncingGpsId === req.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : gpsActive ? (
+                              <Radio className="w-3.5 h-3.5 text-emerald-600 animate-pulse" />
+                            ) : (
+                              <LocateFixed className="w-3.5 h-3.5 text-emerald-700" />
+                            )}
+                            <span>
+                              {syncingGpsId === req.id
+                                ? 'جاري التحديث...'
+                                : 'تحديث موقع العربية الآن'}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyId === `prox-${req.id}`}
+                            onClick={() => handleSendManualProximityAlert(req)}
+                            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-extrabold cursor-pointer disabled:opacity-60 whitespace-nowrap transition-colors ${
+                              alreadyNotified
+                                ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                                : 'border-sky-300 bg-sky-50 text-[#0369A1] hover:bg-sky-100'
+                            }`}
+                          >
+                            <BellRing className="w-3.5 h-3.5" />
+                            <span>
+                              {busyId === `prox-${req.id}`
+                                ? 'جاري التنبيه...'
+                                : alreadyNotified
+                                  ? 'إعادة تنبيه العميل بالاقتراب'
+                                  : 'تنبيه العميل بالاقتراب الآن'}
+                            </span>
+                          </button>
+                          <span className="text-[11px] font-semibold text-emerald-800 font-mono-nums">
+                            {alreadyNotified
+                              ? 'تم إرسال تنبيه الاقتراب للعميل'
+                              : thresholdMeters > 0
+                                ? `تنبيه تلقائي عند ${formatProximityDistanceAr(thresholdMeters)}`
+                                : 'التنبيه التلقائي متوقف'}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
                     <a
                       href={`tel:${req.customerPhone}`}
@@ -1171,104 +1296,12 @@ export function WaterTankerDriverPortalPanel({
                       </a>
                     )}
 
-                    {(req.status === 'driver_accepted' || req.status === 'on_the_way') && (() => {
-                      const hasCustomerCoords =
-                        Number.isFinite(req.locationLat) &&
-                        Number.isFinite(req.locationLng) &&
-                        (Math.abs(req.locationLat) > 0.001 || Math.abs(req.locationLng) > 0.001);
-                      const hasDriverCoords =
-                        typeof req.driverLat === 'number' &&
-                        typeof req.driverLng === 'number' &&
-                        (Math.abs(req.driverLat) > 0.001 || Math.abs(req.driverLng) > 0.001);
-                      const liveDistMeters =
-                        hasCustomerCoords && hasDriverCoords
-                          ? Math.round(
-                              haversineDistanceKm(
-                                { lat: req.driverLat!, lng: req.driverLng! },
-                                { lat: req.locationLat, lng: req.locationLng }
-                              ) * 1000
-                            )
-                          : null;
-                      const thresholdMeters =
-                        typeof req.proximityAlertMeters === 'number'
-                          ? req.proximityAlertMeters
-                          : DEFAULT_WATER_TANKER_PROXIMITY_METERS;
-                      const alreadyNotified = Boolean(req.proximityAlertTriggeredAt);
-                      return (
-                        <>
-                          <button
-                            type="button"
-                            disabled={syncingGpsId === req.id}
-                            onClick={() => handleManualSyncGps(req)}
-                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-900 text-xs font-extrabold hover:bg-emerald-100 cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                          >
-                            {syncingGpsId === req.id ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : gpsActive ? (
-                              <Radio className="w-3.5 h-3.5 text-emerald-600 animate-pulse" />
-                            ) : (
-                              <LocateFixed className="w-3.5 h-3.5 text-emerald-700" />
-                            )}
-                            <span>
-                              {syncingGpsId === req.id
-                                ? 'جاري التحديث...'
-                                : 'بث/تحديث موقع العربية للعميل'}
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyId === `prox-${req.id}`}
-                            onClick={() => handleSendManualProximityAlert(req)}
-                            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-extrabold cursor-pointer disabled:opacity-60 whitespace-nowrap transition-colors ${
-                              alreadyNotified
-                                ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
-                                : 'border-sky-300 bg-sky-50 text-[#0369A1] hover:bg-sky-100'
-                            }`}
-                          >
-                            <BellRing className="w-3.5 h-3.5" />
-                            <span>
-                              {busyId === `prox-${req.id}`
-                                ? 'جاري التنبيه...'
-                                : alreadyNotified
-                                  ? 'إعادة تنبيه العميل بالاقتراب'
-                                  : 'تنبيه العميل بالاقتراب الآن'}
-                            </span>
-                          </button>
-                          <span className="text-[11px] font-semibold text-slate-600 font-mono-nums">
-                            {liveDistMeters !== null
-                              ? `المسافة: ${formatProximityDistanceAr(liveDistMeters)}`
-                              : ''}
-                            {liveDistMeters !== null && (thresholdMeters > 0 || alreadyNotified)
-                              ? ' · '
-                              : ''}
-                            {alreadyNotified
-                              ? 'تم إرسال تنبيه الاقتراب للعميل'
-                              : thresholdMeters > 0
-                                ? `تنبيه تلقائي عند ${formatProximityDistanceAr(thresholdMeters)}`
-                                : 'التنبيه التلقائي متوقف'}
-                          </span>
-                        </>
-                      );
-                    })()}
-
-                    {req.status === 'driver_accepted' && (
-                      <button
-                        type="button"
-                        disabled={busyId === req.id}
-                        onClick={() => handleAdvanceStatus(req, 'on_the_way')}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0369A1] hover:bg-[#075985] text-white text-xs font-extrabold cursor-pointer ms-auto"
-                      >
-                        <Truck className="w-3.5 h-3.5" />
-                        <span>تحركت — في الطريق للعميل</span>
-                      </button>
-                    )}
-
-                    {(req.status === 'driver_accepted' || req.status === 'on_the_way') && (
+                    {req.status === 'on_the_way' && (
                       <button
                         type="button"
                         disabled={busyId === req.id}
                         onClick={() => handleAdvanceStatus(req, 'completed')}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer ms-auto"
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
                         <span>تم التفريغ وإتمام التوصيل</span>

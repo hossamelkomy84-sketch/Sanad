@@ -471,10 +471,15 @@ export function MyOrdersView({
             <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h2 className="font-display text-base font-bold text-[#13202C] flex items-center gap-2">
+                  <h2 className="font-display text-base font-bold text-[#13202C] flex flex-wrap items-center gap-2">
                     <span>
                       الحد الائتماني المتجدد — {userProfile?.companyName || 'حسابك الوظيفي'}
                     </span>
+                    {statement.totalLimit <= 0 && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold">
+                        بانتظار منح الحد الائتماني من المالك
+                      </span>
+                    )}
                     {statement.restoredCredit > 0 && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold font-mono-nums">
                         عاد للحد +{formatEGP(statement.restoredCredit)} ✓
@@ -482,8 +487,9 @@ export function MyOrdersView({
                     )}
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    ينزل الحد عند الشراء الآجل ويعود إليك تلقائياً مع سداد كل قسط (الأول ثم الثاني ثم
-                    الثالث) حتى يعود كاملاً.
+                    {statement.totalLimit <= 0
+                      ? 'الحد الائتماني متوقف حالياً لأي مشرف أو موظف معتمد لحين منحه وتحديده مباشرة من قِبل مالك الموقع.'
+                      : 'ينزل الحد عند الشراء الآجل ويعود إليك تلقائياً مع سداد كل قسط (الأول ثم الثاني ثم الثالث) حتى يعود كاملاً.'}
                   </p>
                 </div>
                 <span className="font-mono-nums text-xs font-bold text-[#13202C]">

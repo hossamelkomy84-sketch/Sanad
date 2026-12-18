@@ -1,6 +1,7 @@
 import {
   CartItem,
   Courier,
+  Merchant,
   Order,
   OrderStatus,
   PublicPartner,
@@ -8,6 +9,7 @@ import {
 } from '../types';
 
 export const COURIER_ACCEPT_TIMEOUT_SECONDS = 90;
+export const RESTAURANT_ACCEPT_TIMEOUT_SECONDS = 180;
 export const DEFAULT_BUSY_EXTRA_MINUTES = 15;
 export const PREP_TIME_PRESETS = [10, 15, 20, 30, 45, 60] as const;
 
@@ -135,6 +137,157 @@ export function getCourierAcceptanceStatus(
   };
 }
 
+export interface RestaurantNoResponseStatus {
+  isRestaurantOrder: boolean;
+  needsRestaurantAction: boolean;
+  isOverdue: boolean;
+  elapsedSeconds: number;
+  elapsedMinutes: number;
+  remainingSeconds: number;
+  reasonLabelAr: string;
+  restaurantNames: string[];
+  merchantIds: string[];
+}
+
+export function isRestaurantOrder(
+  order: Order,
+  merchants?: Array<Pick<Merchant, 'id' | 'merchantType' | 'shopName'>>
+): boolean {
+  if (order.restaurantPrepStatus !== undefined) return true;
+  const merchantTypeById = new Map<string, string>();
+  if (merchants) {
+    for (const m of merchants) {
+      if (m.id && m.merchantType) merchantTypeById.set(m.id, m.merchantType);
+    }
+  }
+  return order.items.some((item) => {
+    const cat = String(item.category || '').toLowerCase();
+    if (cat === 'restaurants_cafes' || cat === 'restaurants' || cat === 'cafes') {
+      return true;
+    }
+    if (item.merchantId) {
+      const mType = merchantTypeById.get(item.merchantId);
+      if (mType === 'restaurant' || mType === 'cafe') return true;
+    }
+    return false;
+  });
+}
+
+export function getRestaurantNoResponseStatus(
+  order: Order,
+  nowMs: number,
+  merchants?: Array<Pick<Merchant, 'id' | 'merchantType' | 'shopName'>>
+): RestaurantNoResponseStatus {
+  const merchantIds = Array.from(
+    new Set(
+      order.items
+        .map((it) => it.merchantId?.trim())
+        .filter((id): id is string => Boolean(id))
+    )
+  );
+  const nameSet = new Set<string>();
+  for (const it of order.items) {
+    if (it.merchantShopName?.trim()) nameSet.add(it.merchantShopName.trim());
+  }
+  if (merchants && nameSet.size === 0) {
+    for (const mId of merchantIds) {
+      const mDoc = merchants.find((m) => m.id === mId);
+      if (mDoc?.shopName?.trim()) nameSet.add(mDoc.shopName.trim());
+    }
+  }
+  const restaurantNames = Array.from(nameSet);
+  const isFood = isRestaurantOrder(order, merchants);
+
+  if (
+    !isFood ||
+    order.status === 'delivered' ||
+    order.status === 'cancelled' ||
+    order.status === 'out_for_delivery'
+  ) {
+    return {
+      isRestaurantOrder: isFood,
+      needsRestaurantAction: false,
+      isOverdue: false,
+      elapsedSeconds: 0,
+      elapsedMinutes: 0,
+      remainingSeconds: RESTAURANT_ACCEPT_TIMEOUT_SECONDS,
+      reasonLabelAr: '',
+      restaurantNames,
+      merchantIds,
+    };
+  }
+
+  const hasPrepConfirmed =
+    order.restaurantPrepStatus === 'preparing' ||
+    order.restaurantPrepStatus === 'ready_for_pickup' ||
+    (typeof order.restaurantPrepMinutes === 'number' && order.restaurantPrepMinutes > 0) ||
+    order.deliveryStage === 'preparing_food' ||
+    order.deliveryStage === 'ready_at_restaurant' ||
+    order.deliveryStage === 'courier_dispatched_to_restaurant' ||
+    order.deliveryStage === 'courier_picked_up' ||
+    order.deliveryStage === 'on_the_way_to_customer' ||
+    order.deliveryStage === 'delivered';
+
+  if (hasPrepConfirmed) {
+    return {
+      isRestaurantOrder: true,
+      needsRestaurantAction: false,
+      isOverdue: false,
+      elapsedSeconds: 0,
+      elapsedMinutes: 0,
+      remainingSeconds: 0,
+      reasonLabelAr: '',
+      restaurantNames,
+      merchantIds,
+    };
+  }
+
+  const createdMs =
+    timestampToMillis(order.createdAt) || timestampToMillis(order.updatedAt) || nowMs;
+  const elapsedSeconds = Math.max(0, Math.floor((nowMs - createdMs) / 1000));
+  const elapsedMinutes = Math.max(0, Math.floor(elapsedSeconds / 60));
+  const remainingSeconds = Math.max(0, RESTAURANT_ACCEPT_TIMEOUT_SECONDS - elapsedSeconds);
+  const isOverdue = elapsedSeconds >= RESTAURANT_ACCEPT_TIMEOUT_SECONDS;
+  const reasonLabelAr =
+    order.status === 'pending'
+      ? 'المطعم لم يقبل الأوردر ولم يحدد وقت التحضير بعد'
+      : 'لم يحدد المطعم ميعاد تحضير الأوردر بعد';
+
+  return {
+    isRestaurantOrder: true,
+    needsRestaurantAction: true,
+    isOverdue,
+    elapsedSeconds,
+    elapsedMinutes,
+    remainingSeconds,
+    reasonLabelAr,
+    restaurantNames,
+    merchantIds,
+  };
+}
+
+export function buildRestaurantFollowUpWhatsAppMessage(
+  order: Order,
+  shopName: string,
+  elapsedMinutes: number,
+  reasonLabelAr: string
+): string {
+  const itemsLines = order.items
+    .slice(0, 12)
+    .map((it) => `• ${it.name} × ${it.quantity}`)
+    .join('\n');
+  return [
+    `🚨 *متابعة عاجلة من مشرف سند — ${shopName}*`,
+    `🧾 *رقم الأوردر:* #${order.orderNumber}`,
+    `👤 *العميل:* ${order.customerName}`,
+    `⏱️ *مدة الانتظار:* ${formatMinutesAr(elapsedMinutes)} (${reasonLabelAr})`,
+    `📦 *الأصناف المطلوبة:*`,
+    itemsLines,
+    '',
+    'يرجى قبول الأوردر وتحديد ميعاد التحضير فوراً من لوحة المطعم، أو إبلاغنا بسبب عدم الاستلام حتى نتابع مع العميل.',
+  ].join('\n');
+}
+
 export function formatMinutesAr(minutes: number): string {
   if (minutes < 1) return 'أقل من دقيقة';
   if (minutes === 1) return 'دقيقة واحدة';
@@ -202,8 +355,12 @@ export function rankCouriersForOrder(
     ].join(' ')
   );
 
+  // Include ALL registered delivery couriers except explicitly rejected ones so
+  // every person who registered as a delivery driver appears in the courier dropdown.
   const candidates = couriers.filter(
-    (c) => c.active || (includeInactiveAssigned && c.id === targetOrder.assignedCourierId)
+    (c) =>
+      c.status !== 'rejected' ||
+      (includeInactiveAssigned && c.id === targetOrder.assignedCourierId)
   );
 
   const ranked: RankedCourierOption[] = candidates.map((courier) => {
@@ -246,10 +403,14 @@ export function pickNextAvailableCourier(
   targetOrder: Order
 ): RankedCourierOption | null {
   const ranked = rankCouriersForOrder(couriers, allOrders, targetOrder, false);
-  const next = ranked.find(
+  const nextActive = ranked.find(
     (opt) => opt.courier.active && opt.courier.id !== targetOrder.assignedCourierId
   );
-  return next ?? null;
+  if (nextActive) return nextActive;
+  const nextRegistered = ranked.find(
+    (opt) => opt.courier.status !== 'rejected' && opt.courier.id !== targetOrder.assignedCourierId
+  );
+  return nextRegistered ?? null;
 }
 
 export function formatPrepAndDeliveryLabel(

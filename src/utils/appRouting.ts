@@ -94,13 +94,14 @@ export function loadSavedLastRoute(): ParsedRoute | null {
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object') return null;
     const obj = parsed as Record<string, unknown>;
-    const page =
+    const rawPage =
       typeof obj.page === 'string' &&
-      (VALID_PAGES as readonly string[]).includes(obj.page) &&
-      !PRIVILEGED_PAGES.has(obj.page as ActivePage)
+      (VALID_PAGES as readonly string[]).includes(obj.page)
         ? (obj.page as ActivePage)
         : null;
-    if (!page) return null;
+    if (!rawPage) return null;
+    if (rawPage === 'gameya' && !FEATURE_FLAGS.sanadGameya) return null;
+    if (rawPage === 'sanad_cash' && !FEATURE_FLAGS.sanadCash) return null;
     const category =
       obj.category === 'all' ||
       (typeof obj.category === 'string' && VALID_ID_REGEX.test(obj.category))
@@ -111,7 +112,20 @@ export function loadSavedLastRoute(): ParsedRoute | null {
       (typeof obj.merchantId === 'string' && VALID_ID_REGEX.test(obj.merchantId))
         ? (obj.merchantId as string | 'all')
         : 'all';
-    return { page, category, merchantId };
+    const onlyOffers = Boolean(obj.onlyOffers);
+    const openWaterDriverPortal = Boolean(obj.openWaterDriverPortal);
+    const groupCode =
+      typeof obj.groupCode === 'string' && /^[A-Z0-9]{6,12}$/.test(obj.groupCode)
+        ? obj.groupCode
+        : undefined;
+    return {
+      page: rawPage,
+      category,
+      merchantId,
+      ...(onlyOffers ? { onlyOffers: true } : {}),
+      ...(groupCode ? { groupCode } : {}),
+      ...(openWaterDriverPortal ? { openWaterDriverPortal: true } : {}),
+    };
   } catch {
     return null;
   }
@@ -119,8 +133,16 @@ export function loadSavedLastRoute(): ParsedRoute | null {
 
 export function saveLastRoute(route: ParsedRoute): void {
   try {
-    if (PRIVILEGED_PAGES.has(route.page)) return;
-    window.localStorage.setItem(LAST_ROUTE_STORAGE_KEY, JSON.stringify(route));
+    if (!(VALID_PAGES as readonly string[]).includes(route.page)) return;
+    const payload: ParsedRoute = {
+      page: route.page,
+      category: route.category,
+      merchantId: route.merchantId,
+      ...(route.onlyOffers ? { onlyOffers: true } : {}),
+      ...(route.groupCode ? { groupCode: route.groupCode } : {}),
+      ...(route.openWaterDriverPortal ? { openWaterDriverPortal: true } : {}),
+    };
+    window.localStorage.setItem(LAST_ROUTE_STORAGE_KEY, JSON.stringify(payload));
   } catch {
     // Ignore storage errors
   }

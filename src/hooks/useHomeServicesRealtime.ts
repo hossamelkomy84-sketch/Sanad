@@ -150,7 +150,7 @@ export function useHomeServicesRealtime({
           const prevMap = knownHomeCareCustomerStatusesRef.current;
           const changed = list.filter((r) => {
             const prev = prevMap.get(r.id);
-            return prev && prev !== r.status && r.status !== 'pending_review';
+            return !prev || prev !== r.status;
           });
           if (changed.length > 0) {
             const latest = changed[0];
@@ -160,6 +160,7 @@ export function useHomeServicesRealtime({
               void showHomeCareStatusNotification({
                 id: latest.id,
                 requestNumber: latest.requestNumber,
+                status: latest.status,
                 statusLabel: HOME_CARE_STATUS_META[latest.status].labelAr,
                 assignedNurseName: latest.assignedNurseName,
               });
@@ -258,7 +259,7 @@ export function useHomeServicesRealtime({
           const prevMap = knownCleaningCustomerStatusesRef.current;
           const changed = list.filter((r) => {
             const prev = prevMap.get(r.id);
-            return prev && prev !== r.status && r.status !== 'pending_review';
+            return !prev || prev !== r.status;
           });
           if (changed.length > 0) {
             const latest = changed[0];
@@ -268,6 +269,7 @@ export function useHomeServicesRealtime({
               void showCleaningStatusNotification({
                 id: latest.id,
                 requestNumber: latest.requestNumber,
+                status: latest.status,
                 statusLabel: CLEANING_STATUS_META[latest.status].labelAr,
                 hasPhotos: (latest.completionPhotoUrls?.length || 0) > 0,
               });
@@ -396,7 +398,7 @@ export function useHomeServicesRealtime({
           const prevMap = knownLaundryCustomerStatusesRef.current;
           const changed = list.filter((r) => {
             const prev = prevMap.get(r.id);
-            return prev && prev !== r.status && r.status !== 'pending_review';
+            return !prev || prev !== r.status;
           });
           if (changed.length > 0) {
             const latest = changed[0];

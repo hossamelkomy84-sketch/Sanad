@@ -192,7 +192,7 @@ export function mapFirebaseAuthError(err: unknown): string {
         ? `هذا النطاق (${host}) غير مُضاف بعد ضمن النطاقات المصرح بها (Authorized domains) في Firebase Authentication. يرجى إضافته من لوحة Firebase Console > Authentication > Settings > Authorized domains.`
         : 'هذا النطاق غير مصرح به في إعدادات Firebase Authentication (Authorized domains).';
     case 'auth/operation-not-allowed':
-      return 'مزود تسجيل الدخول غير مفعّل في إعدادات Firebase Authentication. يرجى تفعيله من لوحة Firebase Console.';
+      return 'التسجيل بالبريد الإلكتروني وكلمة السر غير مفعّل حالياً في إعدادات Firebase Authentication — يمكنك إنشاء حسابك فوراً عبر «حساب Google»، أو تفعيل مزود (Email/Password) من لوحة Firebase Console > Authentication > Sign-in method.';
     case 'auth/operation-not-supported-in-this-environment':
     case 'auth/web-storage-unsupported':
       return 'المتصفح الحالي يقيّد التخزين المؤقت أو النوافذ المنبثقة (مثل وضع التصفح الخفي أو متصفح داخلي). يرجى الفتح في متصفح Chrome أو Safari وتفعيل ملفات تعريف الارتباط.';

@@ -103,14 +103,19 @@ function normalizeEgyptPhoneForWhatsApp(raw: string): string {
 
 function toTimestampMs(val: unknown): number {
   if (!val) return 0;
-  if (typeof val === 'number') return val;
-  if (typeof val === 'object' && val !== null && 'toMillis' in val) {
-    const fn = (val as { toMillis?: () => number }).toMillis;
-    if (typeof fn === 'function') return fn();
-  }
-  if (typeof val === 'object' && val !== null && 'seconds' in val) {
-    const sec = (val as { seconds?: number }).seconds;
-    if (typeof sec === 'number') return sec * 1000;
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'object' && val !== null) {
+    const obj = val as { toMillis?: () => number; seconds?: number };
+    if (typeof obj.toMillis === 'function') {
+      try {
+        return obj.toMillis();
+      } catch {
+        // Fallback to seconds below
+      }
+    }
+    if (typeof obj.seconds === 'number' && Number.isFinite(obj.seconds)) {
+      return obj.seconds * 1000;
+    }
   }
   return 0;
 }

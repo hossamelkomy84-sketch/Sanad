@@ -30,12 +30,14 @@ import {
   Phone,
   Power,
   Radio,
+  Receipt,
   Send,
   Share2,
   ShieldCheck,
   Sparkles,
   Star,
   UserPlus,
+  Wallet,
   Waves,
   XCircle,
 } from 'lucide-react';
@@ -49,11 +51,17 @@ import {
   CarIntercityRequest,
   CarMapPin,
   CarRide,
+  getSanadCarRidePreferenceLabel,
+  resolveSanadCarVehicleType,
   SANAD_BEACH_VEHICLE_META,
+  SANAD_CAR_VEHICLE_TYPE_META,
+  SanadCarRidePreference,
+  SanadCarVehicleType,
   UserProfile,
 } from '../types';
 import { formatEGP } from '../utils/pricing';
 import {
+  calculateSanadCarCommission,
   calculateSanadCarFare,
   formatCoordinatesAr,
   haversineDistanceKm,
@@ -61,6 +69,7 @@ import {
   LatLngPoint,
   MATROUH_CAR_PRICING,
   MATROUH_DEFAULT_CENTER,
+  resolveCarRideCommission,
 } from '../utils/matrouhGeo';
 import { RouteComputationResult, SanadCarLiveStage, SanadCarMap } from './SanadCarMap';
 import { SanadCarIntercityPanel } from './SanadCarIntercityPanel';
@@ -77,6 +86,8 @@ import {
   ServiceTransferDraft,
   finalizeServicePaymentAfterBooking,
 } from '../utils/servicePayments';
+import { ErrorBoundary } from './ErrorBoundary';
+import { NationalIdPhotoUploader } from './NationalIdPhotoUploader';
 
 export type SanadCarTab = 'book' | 'beaches' | 'intercity' | 'driver';
 
@@ -92,9 +103,19 @@ interface SanadCarViewProps {
 
 function getTimestampMillis(ts: unknown): number {
   if (!ts) return 0;
-  if (typeof ts === 'object' && ts !== null && 'toMillis' in ts) {
-    const fn = (ts as { toMillis?: () => number }).toMillis;
-    if (typeof fn === 'function') return fn();
+  if (typeof ts === 'number' && Number.isFinite(ts)) return ts;
+  if (typeof ts === 'object' && ts !== null) {
+    const obj = ts as { toMillis?: () => number; seconds?: number };
+    if (typeof obj.toMillis === 'function') {
+      try {
+        return obj.toMillis();
+      } catch {
+        // Fallback to seconds below
+      }
+    }
+    if (typeof obj.seconds === 'number' && Number.isFinite(obj.seconds)) {
+      return obj.seconds * 1000;
+    }
   }
   return 0;
 }
@@ -113,6 +134,7 @@ export function SanadCarView({
   // Live online approved cars from PII-free carMapPins collection
   const [onlineCars, setOnlineCars] = useState<CarMapPin[]>([]);
   const [selectedCar, setSelectedCar] = useState<CarMapPin | null>(null);
+  const [requestedVehicleType, setRequestedVehicleType] = useState<SanadCarRidePreference>('any');
 
   // Customer pickup & dropoff state
   const [pickup, setPickup] = useState<LatLngPoint | null>(null);
@@ -166,6 +188,7 @@ export function SanadCarView({
   // Driver onboarding form fields
   const [regName, setRegName] = useState(userProfile?.fullName || userDisplayName || '');
   const [regPhone, setRegPhone] = useState(userProfile?.phone || '');
+  const [regVehicleType, setRegVehicleType] = useState<SanadCarVehicleType>('private');
   const [regCarModel, setRegCarModel] = useState('');
   const [regCarYear, setRegCarYear] = useState('2022');
   const [regCarColor, setRegCarColor] = useState('');
@@ -173,6 +196,8 @@ export function SanadCarView({
   const [regLicense, setRegLicense] = useState('');
   const [regArea, setRegArea] = useState('مرسى مطروح');
   const [regNotes, setRegNotes] = useState('');
+  const [regIdFront, setRegIdFront] = useState('');
+  const [regIdBack, setRegIdBack] = useState('');
   const [submittingDriverApp, setSubmittingDriverApp] = useState(false);
 
   useEffect(() => {
@@ -211,7 +236,7 @@ export function SanadCarView({
       },
       (err) => {
         if (err.code !== 'permission-denied') {
-          handleFirestoreError(err, OperationType.LIST, 'carIntercityRequests');
+          console.warn('driver intercity listener:', err);
         }
       }
     );
@@ -336,7 +361,7 @@ export function SanadCarView({
         setCustomerRides(list);
       },
       (err) => {
-        handleFirestoreError(err, OperationType.LIST, 'carRides');
+        console.warn('customer rides listener:', err);
       }
     );
     return () => unsub();
@@ -361,6 +386,7 @@ export function SanadCarView({
           if (data.status === 'rejected') {
             setRegName(data.driverName);
             setRegPhone(data.driverPhone);
+            setRegVehicleType(resolveSanadCarVehicleType(data.vehicleType));
             setRegCarModel(data.carBrandModel);
             setRegCarYear(data.carYear);
             setRegCarColor(data.carColor);
@@ -368,6 +394,8 @@ export function SanadCarView({
             setRegLicense(data.licenseNumber);
             setRegArea(data.areaLabel);
             setRegNotes(data.notes);
+            setRegIdFront(data.idCardFrontImageUrl || '');
+            setRegIdBack(data.idCardBackImageUrl || '');
           }
         } else {
           setMyDriverProfile(null);
@@ -406,7 +434,13 @@ export function SanadCarView({
           knownSearchingIdsRef.current = new Set(list.map((r) => r.id));
           driverFeedInitializedRef.current = true;
         } else {
-          const hasNew = list.some((r) => !knownSearchingIdsRef.current.has(r.id));
+          const driverVType = resolveSanadCarVehicleType(myDriverProfile?.vehicleType);
+          const hasNew = list.some((r) => {
+            if (knownSearchingIdsRef.current.has(r.id)) return false;
+            if (r.preferredDriverId === userUid) return true;
+            if (!r.requestedVehicleType || r.requestedVehicleType === 'any') return true;
+            return r.requestedVehicleType === driverVType;
+          });
           if (hasNew && myDriverProfile?.isOnline) {
             playAdminAlertChime();
           }
@@ -437,7 +471,7 @@ export function SanadCarView({
       unsubSearching();
       unsubMine();
     };
-  }, [userUid, isApprovedDriver, myDriverProfile?.isOnline]);
+  }, [userUid, isApprovedDriver, myDriverProfile?.isOnline, myDriverProfile?.vehicleType]);
 
   // Active rides derived states
   const activeCustomerRide = useMemo(
@@ -480,23 +514,146 @@ export function SanadCarView({
     return onlineCars.find((c) => c.driverUid === activeCustomerRide.driverId) ?? null;
   }, [activeCustomerRide?.driverId, onlineCars]);
 
+  const activeRideDriverLat =
+    activeCustomerRide && Number.isFinite(activeCustomerRide.driverLat)
+      ? activeCustomerRide.driverLat
+      : null;
+  const activeRideDriverLng =
+    activeCustomerRide && Number.isFinite(activeCustomerRide.driverLng)
+      ? activeCustomerRide.driverLng
+      : null;
+  const onlineCarDriverLat =
+    matchedCustomerOnlineCar && Number.isFinite(matchedCustomerOnlineCar.lat)
+      ? matchedCustomerOnlineCar.lat
+      : null;
+  const onlineCarDriverLng =
+    matchedCustomerOnlineCar && Number.isFinite(matchedCustomerOnlineCar.lng)
+      ? matchedCustomerOnlineCar.lng
+      : null;
+
   const customerLiveDriverLocation = useMemo<LatLngPoint | null>(() => {
-    if (!isCustomerLiveTrackingActive || !activeCustomerRide) return null;
+    if (!isCustomerLiveTrackingActive) return null;
     if (
-      activeCustomerRide.driverLat &&
-      activeCustomerRide.driverLng &&
-      isInsideMatrouhGovernorate(activeCustomerRide.driverLat, activeCustomerRide.driverLng)
+      activeRideDriverLat !== null &&
+      activeRideDriverLng !== null &&
+      activeRideDriverLat !== 0 &&
+      activeRideDriverLng !== 0 &&
+      isInsideMatrouhGovernorate(activeRideDriverLat, activeRideDriverLng)
     ) {
-      return { lat: activeCustomerRide.driverLat, lng: activeCustomerRide.driverLng };
+      return { lat: activeRideDriverLat, lng: activeRideDriverLng };
     }
     if (
-      matchedCustomerOnlineCar &&
-      isInsideMatrouhGovernorate(matchedCustomerOnlineCar.lat, matchedCustomerOnlineCar.lng)
+      onlineCarDriverLat !== null &&
+      onlineCarDriverLng !== null &&
+      isInsideMatrouhGovernorate(onlineCarDriverLat, onlineCarDriverLng)
     ) {
-      return { lat: matchedCustomerOnlineCar.lat, lng: matchedCustomerOnlineCar.lng };
+      return { lat: onlineCarDriverLat, lng: onlineCarDriverLng };
     }
     return null;
-  }, [isCustomerLiveTrackingActive, activeCustomerRide, matchedCustomerOnlineCar]);
+  }, [
+    isCustomerLiveTrackingActive,
+    activeRideDriverLat,
+    activeRideDriverLng,
+    onlineCarDriverLat,
+    onlineCarDriverLng,
+  ]);
+
+  const activeCustomerPickupLat =
+    activeCustomerRide && Number.isFinite(activeCustomerRide.pickupLat)
+      ? activeCustomerRide.pickupLat
+      : null;
+  const activeCustomerPickupLng =
+    activeCustomerRide && Number.isFinite(activeCustomerRide.pickupLng)
+      ? activeCustomerRide.pickupLng
+      : null;
+  const activeCustomerDropoffLat =
+    activeCustomerRide && Number.isFinite(activeCustomerRide.dropoffLat)
+      ? activeCustomerRide.dropoffLat
+      : null;
+  const activeCustomerDropoffLng =
+    activeCustomerRide && Number.isFinite(activeCustomerRide.dropoffLng)
+      ? activeCustomerRide.dropoffLng
+      : null;
+
+  const customerMapPickup = useMemo<LatLngPoint | null>(() => {
+    if (activeCustomerPickupLat !== null && activeCustomerPickupLng !== null) {
+      return { lat: activeCustomerPickupLat, lng: activeCustomerPickupLng };
+    }
+    return pickup;
+  }, [activeCustomerPickupLat, activeCustomerPickupLng, pickup]);
+
+  const customerMapDropoff = useMemo<LatLngPoint | null>(() => {
+    if (activeCustomerDropoffLat !== null && activeCustomerDropoffLng !== null) {
+      return { lat: activeCustomerDropoffLat, lng: activeCustomerDropoffLng };
+    }
+    return dropoff;
+  }, [activeCustomerDropoffLat, activeCustomerDropoffLng, dropoff]);
+
+  const activeDriverPickupLat =
+    activeDriverRide && Number.isFinite(activeDriverRide.pickupLat)
+      ? activeDriverRide.pickupLat
+      : null;
+  const activeDriverPickupLng =
+    activeDriverRide && Number.isFinite(activeDriverRide.pickupLng)
+      ? activeDriverRide.pickupLng
+      : null;
+  const activeDriverDropoffLat =
+    activeDriverRide && Number.isFinite(activeDriverRide.dropoffLat)
+      ? activeDriverRide.dropoffLat
+      : null;
+  const activeDriverDropoffLng =
+    activeDriverRide && Number.isFinite(activeDriverRide.dropoffLng)
+      ? activeDriverRide.dropoffLng
+      : null;
+
+  const driverMapPickup = useMemo<LatLngPoint | null>(() => {
+    if (activeDriverPickupLat !== null && activeDriverPickupLng !== null) {
+      return { lat: activeDriverPickupLat, lng: activeDriverPickupLng };
+    }
+    return driverManualPin;
+  }, [activeDriverPickupLat, activeDriverPickupLng, driverManualPin]);
+
+  const driverMapDropoff = useMemo<LatLngPoint | null>(() => {
+    if (activeDriverDropoffLat !== null && activeDriverDropoffLng !== null) {
+      return { lat: activeDriverDropoffLat, lng: activeDriverDropoffLng };
+    }
+    return null;
+  }, [activeDriverDropoffLat, activeDriverDropoffLng]);
+
+  const handleRouteComputed = useCallback((next: RouteComputationResult | null) => {
+    setRouteResult((prev) => {
+      if (prev === next) return prev;
+      if (
+        prev &&
+        next &&
+        prev.distanceKm === next.distanceKm &&
+        prev.durationMin === next.durationMin &&
+        prev.source === next.source
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, []);
+
+  const handleDriverApproachRouteComputed = useCallback((next: RouteComputationResult | null) => {
+    setDriverApproachRoute((prev) => {
+      if (prev === next) return prev;
+      if (
+        prev &&
+        next &&
+        prev.distanceKm === next.distanceKm &&
+        prev.durationMin === next.durationMin &&
+        prev.source === next.source
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, []);
+
+  const noopSelectCar = useCallback(() => {}, []);
+  const handleRequestLocateCustomer = useCallback(() => locateCustomerNow(false), [locateCustomerNow]);
 
   const customerDriverUpdatedAtMs = useMemo(() => {
     const rideTs = getTimestampMillis(activeCustomerRide?.updatedAt);
@@ -554,6 +711,7 @@ export function SanadCarView({
               {
                 driverUid: userUid,
                 driverName: myDriverProfile.driverName,
+                vehicleType: resolveSanadCarVehicleType(myDriverProfile.vehicleType),
                 carBrandModel: myDriverProfile.carBrandModel,
                 carYear: myDriverProfile.carYear,
                 carColor: myDriverProfile.carColor,
@@ -591,6 +749,16 @@ export function SanadCarView({
       }
     },
     [userUid, myDriverProfile, activeDriverRide, activeDriverIntercityTrip]
+  );
+
+  const handleDriverMapPickPoint = useCallback(
+    (pt: LatLngPoint) => {
+      setDriverManualPin(pt);
+      if (myDriverProfile?.isOnline || activeDriverRide) {
+        void syncDriverCoords(pt.lat, pt.lng, true);
+      }
+    },
+    [myDriverProfile?.isOnline, activeDriverRide, syncDriverCoords]
   );
 
   const handleForceSyncDriverGpsNow = useCallback(() => {
@@ -666,15 +834,48 @@ export function SanadCarView({
     return calculateSanadCarFare(routeResult.distanceKm);
   }, [routeResult]);
 
+  // Counts of online cars by vehicle type (taxi vs private)
+  const onlineVehicleCounts = useMemo(() => {
+    let taxi = 0;
+    let privateCar = 0;
+    for (const car of onlineCars) {
+      if (resolveSanadCarVehicleType(car.vehicleType) === 'taxi') {
+        taxi += 1;
+      } else {
+        privateCar += 1;
+      }
+    }
+    return { taxi, private: privateCar, all: onlineCars.length };
+  }, [onlineCars]);
+
+  // Filter online cars by customer's selected preference (taxi / private / any)
+  const filteredOnlineCars = useMemo(() => {
+    if (requestedVehicleType === 'any') return onlineCars;
+    return onlineCars.filter(
+      (car) => resolveSanadCarVehicleType(car.vehicleType) === requestedVehicleType
+    );
+  }, [onlineCars, requestedVehicleType]);
+
   // Sorted online cars by distance from pickup
   const sortedOnlineCars = useMemo(() => {
     const anchor = pickup ?? MATROUH_DEFAULT_CENTER;
-    return [...onlineCars].sort(
+    return [...filteredOnlineCars].sort(
       (a, b) =>
         haversineDistanceKm(anchor, { lat: a.lat, lng: a.lng }) -
         haversineDistanceKm(anchor, { lat: b.lat, lng: b.lng })
     );
-  }, [onlineCars, pickup]);
+  }, [filteredOnlineCars, pickup]);
+
+  const handleSelectRequestedVehicleType = useCallback(
+    (nextPref: SanadCarRidePreference) => {
+      setRequestedVehicleType(nextPref);
+      setSelectedCar((prev) => {
+        if (!prev || nextPref === 'any') return prev;
+        return resolveSanadCarVehicleType(prev.vehicleType) === nextPref ? prev : null;
+      });
+    },
+    []
+  );
 
   const handleOutOfMatrouh = useCallback(() => {
     setMatrouhBoundaryAlert(
@@ -744,7 +945,12 @@ export function SanadCarView({
     const durationMin =
       routeResult?.durationMin ?? Math.max(3, Math.round((distanceKm / 30) * 60));
     const fare = calculateSanadCarFare(distanceKm);
+    const commission = calculateSanadCarCommission(fare.totalFareEgp);
     const rideNumber = `CAR-${Math.floor(100000 + Math.random() * 900000)}`;
+
+    const effectiveRequestedType: SanadCarRidePreference = selectedCar
+      ? resolveSanadCarVehicleType(selectedCar.vehicleType)
+      : requestedVehicleType;
 
     setSubmittingRide(true);
     try {
@@ -754,6 +960,7 @@ export function SanadCarView({
         customerName: (userProfile?.fullName || userDisplayName || 'عميل سند').slice(0, 120),
         customerPhone: cleanPhone.slice(0, 25),
         paymentMethod,
+        requestedVehicleType: effectiveRequestedType,
         pickupLat: pickup.lat,
         pickupLng: pickup.lng,
         pickupLabel: (pickupLabel || formatCoordinatesAr(pickup.lat, pickup.lng)).slice(0, 300),
@@ -766,6 +973,10 @@ export function SanadCarView({
         extraKm: fare.extraKm,
         extraFareEgp: fare.extraFareEgp,
         totalFareEgp: fare.totalFareEgp,
+        companyCommissionPercent: commission.commissionPercent,
+        companyCommissionEgp: commission.commissionAmountEgp,
+        driverNetEgp: commission.driverNetEgp,
+        commissionSettled: false,
         notes: rideNotes.trim().slice(0, 400),
         preferredDriverId: selectedCar?.driverUid || '',
         status: 'searching',
@@ -867,6 +1078,10 @@ export function SanadCarView({
       setDriverError('يرجى إدخال لون السيارة ورقم اللوحة.');
       return;
     }
+    if (!regIdFront || !regIdBack) {
+      setDriverError('لا يمكن إكمال الطلب بدون تصوير بطاقة الرقم القومي (وش وظهر).');
+      return;
+    }
 
     setSubmittingDriverApp(true);
     try {
@@ -875,6 +1090,7 @@ export function SanadCarView({
         await updateDoc(doc(db, 'carDrivers', userUid), {
           driverName: regName.trim().slice(0, 120),
           driverPhone: regPhone.trim().slice(0, 25),
+          vehicleType: regVehicleType,
           carBrandModel: regCarModel.trim().slice(0, 120),
           carYear: (regCarYear.trim() || '2022').slice(0, 10),
           carColor: regCarColor.trim().slice(0, 40),
@@ -882,6 +1098,8 @@ export function SanadCarView({
           licenseNumber: regLicense.trim().slice(0, 40),
           areaLabel: (regArea.trim() || 'مرسى مطروح').slice(0, 120),
           notes: regNotes.trim().slice(0, 400),
+          idCardFrontImageUrl: regIdFront,
+          idCardBackImageUrl: regIdBack,
           status: 'pending',
           active: false,
           isOnline: false,
@@ -896,6 +1114,7 @@ export function SanadCarView({
           email: (userEmail || userProfile?.email || '').slice(0, 160),
           driverName: regName.trim().slice(0, 120),
           driverPhone: regPhone.trim().slice(0, 25),
+          vehicleType: regVehicleType,
           carBrandModel: regCarModel.trim().slice(0, 120),
           carYear: (regCarYear.trim() || '2022').slice(0, 10),
           carColor: regCarColor.trim().slice(0, 40),
@@ -903,6 +1122,8 @@ export function SanadCarView({
           licenseNumber: regLicense.trim().slice(0, 40),
           areaLabel: (regArea.trim() || 'مرسى مطروح').slice(0, 120),
           notes: regNotes.trim().slice(0, 400),
+          idCardFrontImageUrl: regIdFront,
+          idCardBackImageUrl: regIdBack,
           status: 'pending',
           active: false,
           isOnline: false,
@@ -983,6 +1204,7 @@ export function SanadCarView({
         {
           driverUid: userUid,
           driverName: myDriverProfile.driverName,
+          vehicleType: resolveSanadCarVehicleType(myDriverProfile.vehicleType),
           carBrandModel: myDriverProfile.carBrandModel,
           carYear: myDriverProfile.carYear,
           carColor: myDriverProfile.carColor,
@@ -1030,6 +1252,7 @@ export function SanadCarView({
         driverId: userUid,
         driverName: myDriverProfile.driverName,
         driverPhone: myDriverProfile.driverPhone,
+        vehicleType: resolveSanadCarVehicleType(myDriverProfile.vehicleType),
         carBrandModel: myDriverProfile.carBrandModel,
         carColor: myDriverProfile.carColor,
         plateNumber: myDriverProfile.plateNumber,
@@ -1082,6 +1305,7 @@ export function SanadCarView({
           {
             driverUid: userUid,
             driverName: myDriverProfile.driverName,
+            vehicleType: resolveSanadCarVehicleType(myDriverProfile.vehicleType),
             carBrandModel: myDriverProfile.carBrandModel,
             carYear: myDriverProfile.carYear,
             carColor: myDriverProfile.carColor,
@@ -1100,7 +1324,10 @@ export function SanadCarView({
           },
           { merge: true }
         );
-        setDriverFeedback(`تم إنهاء المشوار #${ride.rideNumber} بنجاح! الأجرة المحصّلة: ${formatEGP(ride.totalFareEgp)}.`);
+        const comm = resolveCarRideCommission(ride);
+        setDriverFeedback(
+          `تم إنهاء المشوار #${ride.rideNumber} بنجاح! إجمالي الأجرة: ${formatEGP(comm.totalFareEgp)} — خصم عمولة شركة سند (${comm.commissionPercent}%): ${formatEGP(comm.commissionAmountEgp)} — صافي حسابك: ${formatEGP(comm.driverNetEgp)}.`
+        );
       } else if (nextStatus === 'driver_arrived') {
         setDriverFeedback(`تم إرسال تحديث «وصلت لموقع العميل» للعميل ${ride.customerName}.`);
       } else if (nextStatus === 'in_progress') {
@@ -1171,17 +1398,58 @@ export function SanadCarView({
 
   const completedDriverStats = useMemo(() => {
     const completed = myDriverRides.filter((r) => r.status === 'completed');
-    const totalEarned = completed.reduce((sum, r) => sum + (r.totalFareEgp || 0), 0);
-    return { count: completed.length, totalEarned };
+    let totalFare = 0;
+    let totalCommission = 0;
+    let totalNet = 0;
+    let unsettledCashCommission = 0;
+    let settledCommission = 0;
+    let unsettledCashCount = 0;
+
+    for (const r of completed) {
+      const comm = resolveCarRideCommission(r);
+      totalFare += comm.totalFareEgp;
+      totalCommission += comm.commissionAmountEgp;
+      totalNet += comm.driverNetEgp;
+      const isCash = !r.paymentMethod || r.paymentMethod === 'cod';
+      if (isCash) {
+        if (r.commissionSettled) {
+          settledCommission += comm.commissionAmountEgp;
+        } else {
+          unsettledCashCommission += comm.commissionAmountEgp;
+          unsettledCashCount += 1;
+        }
+      } else {
+        settledCommission += comm.commissionAmountEgp;
+      }
+    }
+
+    return {
+      completed,
+      count: completed.length,
+      totalFare: Math.round(totalFare * 100) / 100,
+      totalCommission: Math.round(totalCommission * 100) / 100,
+      totalNet: Math.round(totalNet * 100) / 100,
+      unsettledCashCommission: Math.round(unsettledCashCommission * 100) / 100,
+      settledCommission: Math.round(settledCommission * 100) / 100,
+      unsettledCashCount,
+    };
   }, [myDriverRides]);
 
+  const myDriverVehicleType = resolveSanadCarVehicleType(myDriverProfile?.vehicleType);
+
   const prioritizedSearchingRides = useMemo(() => {
-    return [...searchingRides].sort((a, b) => {
-      const aMine = a.preferredDriverId === userUid ? 1 : 0;
-      const bMine = b.preferredDriverId === userUid ? 1 : 0;
-      return bMine - aMine;
-    });
-  }, [searchingRides, userUid]);
+    return searchingRides
+      .filter((ride) => {
+        if (ride.preferredDriverId === userUid) return true;
+        if (!ride.requestedVehicleType || ride.requestedVehicleType === 'any') return true;
+        return ride.requestedVehicleType === myDriverVehicleType;
+      })
+      .sort((a, b) => {
+        const aMine = a.preferredDriverId === userUid ? 1 : 0;
+        const bMine = b.preferredDriverId === userUid ? 1 : 0;
+        return bMine - aMine;
+      });
+  }, [searchingRides, userUid, myDriverVehicleType]);
 
   return (
     <div className="max-w-6xl mx-auto px-3 sm:px-6 py-5 sm:py-7 space-y-5">
@@ -1311,91 +1579,135 @@ export function SanadCarView({
               </div>
             )}
 
-            <SanadCarMap
-              onlineCars={onlineCars}
-              selectedCarId={selectedCar?.driverUid ?? null}
-              onSelectCar={setSelectedCar}
-              pickup={
-                activeCustomerRide
-                  ? { lat: activeCustomerRide.pickupLat, lng: activeCustomerRide.pickupLng }
-                  : pickup
-              }
-              dropoff={
-                activeCustomerRide
-                  ? { lat: activeCustomerRide.dropoffLat, lng: activeCustomerRide.dropoffLng }
-                  : dropoff
-              }
-              activeDriverLocation={customerLiveDriverLocation}
-              activeDriverLabel={
-                activeCustomerRide?.driverName
-                  ? `كابتن ${activeCustomerRide.driverName}`
-                  : 'الكابتن'
-              }
-              activeDriverVehicle={
-                activeCustomerRide
-                  ? `${activeCustomerRide.carBrandModel} • ${activeCustomerRide.carColor} (${activeCustomerRide.plateNumber})`
-                  : ''
-              }
-              activeDriverUpdatedAtMs={customerDriverUpdatedAtMs}
-              liveTrackingActive={isCustomerLiveTrackingActive}
-              liveTrackingStage={customerLiveStage}
-              onDriverApproachRouteComputed={setDriverApproachRoute}
-              mapPickMode={mapPickMode}
-              onMapPickPoint={handleCustomerMapPick}
-              onOutOfMatrouhAttempt={handleOutOfMatrouh}
-              onRouteComputed={setRouteResult}
-              focusPoint={focusPoint}
-              onRequestLocateMe={() => locateCustomerNow(false)}
-              locatingUser={locatingUser}
-              showPlacesSearch={!activeCustomerRide}
-              searchPlaceholder={
-                mapPickMode === 'pickup'
-                  ? 'ابحث عن نقطة الانطلاق داخل مطروح...'
-                  : 'إلى أين تريد الذهاب داخل مطروح؟ ابحث أو اضغط على الخريطة...'
-              }
-              onPlacePickedFromSearch={handlePlaceFromSearch}
-            />
+            <ErrorBoundary
+              variant="section"
+              resetKey={`customer-map-${activeCustomerRide?.id ?? 'idle'}-${activeCustomerRide?.status ?? 'none'}`}
+            >
+              <SanadCarMap
+                onlineCars={filteredOnlineCars}
+                selectedCarId={selectedCar?.driverUid ?? null}
+                onSelectCar={setSelectedCar}
+                pickup={customerMapPickup}
+                dropoff={customerMapDropoff}
+                activeDriverLocation={customerLiveDriverLocation}
+                activeDriverLabel={
+                  activeCustomerRide?.driverName
+                    ? `كابتن ${activeCustomerRide.driverName}`
+                    : 'الكابتن'
+                }
+                activeDriverVehicle={
+                  activeCustomerRide
+                    ? `${SANAD_CAR_VEHICLE_TYPE_META[resolveSanadCarVehicleType(activeCustomerRide.vehicleType)].label} • ${activeCustomerRide.carBrandModel} • ${activeCustomerRide.carColor} (${activeCustomerRide.plateNumber})`
+                    : ''
+                }
+                activeDriverUpdatedAtMs={customerDriverUpdatedAtMs}
+                liveTrackingActive={isCustomerLiveTrackingActive}
+                liveTrackingStage={customerLiveStage}
+                onDriverApproachRouteComputed={handleDriverApproachRouteComputed}
+                mapPickMode={mapPickMode}
+                onMapPickPoint={handleCustomerMapPick}
+                onOutOfMatrouhAttempt={handleOutOfMatrouh}
+                onRouteComputed={handleRouteComputed}
+                focusPoint={focusPoint}
+                onRequestLocateMe={handleRequestLocateCustomer}
+                locatingUser={locatingUser}
+                showPlacesSearch={!activeCustomerRide}
+                searchPlaceholder={
+                  mapPickMode === 'pickup'
+                    ? 'ابحث عن نقطة الانطلاق داخل مطروح...'
+                    : 'إلى أين تريد الذهاب داخل مطروح؟ ابحث أو اضغط على الخريطة...'
+                }
+                onPlacePickedFromSearch={handlePlaceFromSearch}
+              />
+            </ErrorBoundary>
 
             {/* Nearby Online Cars Quick Strip */}
             {!activeCustomerRide && (
               <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="text-sm font-extrabold text-[#13202C] flex items-center gap-2">
                     <Car className="w-4 h-4 text-[#C86D24]" />
-                    <span>السيارات المتاحة الآن في مطروح ({sortedOnlineCars.length})</span>
+                    <span>
+                      {requestedVehicleType === 'taxi'
+                        ? `التاكسي المتاح الآن في مطروح (${sortedOnlineCars.length})`
+                        : requestedVehicleType === 'private'
+                          ? `السيارات الملاكي المتاحة الآن في مطروح (${sortedOnlineCars.length})`
+                          : `السيارات المتاحة الآن في مطروح (${sortedOnlineCars.length})`}
+                    </span>
                   </h2>
-                  {selectedCar && (
-                    <button
-                      type="button"
-                      onClick={() => setSelectedCar(null)}
-                      className="text-xs font-bold text-[#C86D24] hover:underline cursor-pointer"
-                    >
-                      إرسال لأي سيارة متاحة
-                    </button>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    {(
+                      [
+                        { id: 'any', label: `الكل (${onlineVehicleCounts.all})` },
+                        { id: 'taxi', label: `تاكسي (${onlineVehicleCounts.taxi})` },
+                        { id: 'private', label: `ملاكي (${onlineVehicleCounts.private})` },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => handleSelectRequestedVehicleType(opt.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold border transition-colors cursor-pointer ${
+                          requestedVehicleType === opt.id
+                            ? opt.id === 'taxi'
+                              ? 'bg-amber-400 text-[#13202C] border-amber-500'
+                              : 'bg-[#13202C] text-white border-[#13202C]'
+                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-slate-300'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                    {selectedCar && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCar(null)}
+                        className="text-xs font-bold text-[#C86D24] hover:underline cursor-pointer ms-1"
+                      >
+                        إلغاء التحديد
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {sortedOnlineCars.length === 0 ? (
                   <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 text-center space-y-2">
                     <p className="text-xs sm:text-sm font-bold text-slate-700">
-                      لا توجد سيارات مفعّلة على الخريطة في هذه اللحظة
+                      {requestedVehicleType === 'taxi'
+                        ? 'لا توجد سيارات تاكسي مفعّلة على الخريطة في هذه اللحظة'
+                        : requestedVehicleType === 'private'
+                          ? 'لا توجد سيارات ملاكي مفعّلة على الخريطة في هذه اللحظة'
+                          : 'لا توجد سيارات مفعّلة على الخريطة في هذه اللحظة'}
                     </p>
                     <p className="text-xs text-slate-500">
-                      يمكنك مع ذلك إرسال طلب المشوار الآن وسيتلقى الكباتن المعتمدون تنبيهاً فورياً، أو انضم كصاحب سيارة وابدأ العمل!
+                      يمكنك مع ذلك إرسال طلب المشوار الآن وسيتلقى الكباتن المعتمدون تنبيهاً فورياً، أو تغيير نوع السيارة، أو الانضمام كصاحب سيارة!
                     </p>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('driver')}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#13202C] text-white text-xs font-bold cursor-pointer"
-                    >
-                      <UserPlus className="w-3.5 h-3.5" />
-                      <span>انضم كصاحب سيارة</span>
-                    </button>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      {requestedVehicleType !== 'any' && onlineCars.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleSelectRequestedVehicleType('any')}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#C86D24] text-white text-xs font-bold cursor-pointer"
+                        >
+                          <span>عرض كل السيارات ({onlineCars.length})</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('driver')}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#13202C] text-white text-xs font-bold cursor-pointer"
+                      >
+                        <UserPlus className="w-3.5 h-3.5" />
+                        <span>انضم كصاحب سيارة</span>
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {sortedOnlineCars.slice(0, 6).map((car) => {
                       const isPicked = selectedCar?.driverUid === car.driverUid;
+                      const carType = resolveSanadCarVehicleType(car.vehicleType);
+                      const carTypeMeta = SANAD_CAR_VEHICLE_TYPE_META[carType];
                       const distKm = pickup
                         ? haversineDistanceKm(pickup, { lat: car.lat, lng: car.lng })
                         : null;
@@ -1415,8 +1727,15 @@ export function SanadCarView({
                         >
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
-                              <div className="text-xs font-extrabold text-[#13202C] truncate">
-                                كابتن {car.driverName}
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-xs font-extrabold text-[#13202C] truncate">
+                                  كابتن {car.driverName}
+                                </span>
+                                <span
+                                  className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded border shrink-0 ${carTypeMeta.badgeClass}`}
+                                >
+                                  {carTypeMeta.label}
+                                </span>
                               </div>
                               <div className="text-[11px] text-slate-600 truncate">
                                 {car.carBrandModel} • {car.carColor}
@@ -1432,7 +1751,7 @@ export function SanadCarView({
                             </span>
                             <span className="inline-flex items-center gap-0.5 text-amber-700 font-bold">
                               <Star className="w-3 h-3 fill-amber-400 text-amber-500" />
-                              {car.ratingCount > 0 ? car.ratingAvg.toFixed(1) : 'جديد'}
+                              {car.ratingCount > 0 ? Number(car.ratingAvg || 0).toFixed(1) : 'جديد'}
                             </span>
                           </div>
                         </button>
@@ -1505,7 +1824,12 @@ export function SanadCarView({
                   <div className="rounded-xl bg-[#13202C] text-white p-4 space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <div>
-                        <div className="text-[11px] text-amber-300 font-bold">بيانات الكابتن والسيارة</div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[11px] text-amber-300 font-bold">بيانات الكابتن والسيارة</span>
+                          <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-amber-400/20 border border-amber-300/40 text-amber-200">
+                            {SANAD_CAR_VEHICLE_TYPE_META[resolveSanadCarVehicleType(activeCustomerRide.vehicleType)].label}
+                          </span>
+                        </div>
                         <div className="text-base font-extrabold">
                           كابتن {activeCustomerRide.driverName}
                         </div>
@@ -1533,7 +1857,7 @@ export function SanadCarView({
                                   {activeCustomerRide.status === 'in_progress'
                                     ? 'متبقي للوجهة:'
                                     : 'يبعد عنك:'}{' '}
-                                  <strong>{driverApproachRoute.distanceKm.toFixed(1)} كم</strong> · ~
+                                  <strong>{Number(driverApproachRoute.distanceKm || 0).toFixed(1)} كم</strong> · ~
                                   <strong>{driverApproachRoute.durationMin} دقيقة</strong>
                                 </>
                               ) : (
@@ -1640,9 +1964,11 @@ export function SanadCarView({
                 ) : (
                   <div className="rounded-xl bg-amber-50 border border-amber-200 p-4 flex items-center gap-3">
                     <Loader2 className="w-5 h-5 text-[#C86D24] animate-spin shrink-0" />
-                    <div className="text-xs text-amber-900">
-                      <div className="font-extrabold">جاري إرسال طلبك للكباتن المتاحين في مطروح...</div>
-                      <div>سيظهر اسم الكابتن ورقم السيارة واللوحة فوراً بمجرد القبول.</div>
+                    <div className="text-xs text-amber-900 space-y-0.5">
+                      <div className="font-extrabold">
+                        جاري إرسال طلبك ({getSanadCarRidePreferenceLabel(activeCustomerRide.requestedVehicleType)}) للكباتن المتاحين في مطروح...
+                      </div>
+                      <div>سيظهر اسم الكابتن ونوع السيارة واللوحة فوراً بمجرد القبول.</div>
                     </div>
                   </div>
                 )}
@@ -1665,7 +1991,7 @@ export function SanadCarView({
                   </div>
                   <div className="pt-2 border-t border-slate-200 flex items-center justify-between">
                     <span className="text-slate-600 font-bold">
-                      المسافة: {activeCustomerRide.distanceKm.toFixed(1)} كم (~{activeCustomerRide.durationMin} دقيقة)
+                      المسافة: {Number(activeCustomerRide.distanceKm || 0).toFixed(1)} كم (~{activeCustomerRide.durationMin || 0} دقيقة)
                     </span>
                     <span className="font-mono-nums text-base font-extrabold text-[#C86D24]">
                       {formatEGP(activeCustomerRide.totalFareEgp)}
@@ -1696,6 +2022,70 @@ export function SanadCarView({
                     <Sparkles className="w-4 h-4 text-[#C86D24]" />
                     <span>تفاصيل المشوار والتسعير التلقائي</span>
                   </h2>
+                </div>
+
+                {/* Customer Vehicle Type Choice: Taxi vs Private vs Any */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-[#13202C]">
+                      اختر نوع السيارة المطلوبة *
+                    </span>
+                    <span className="text-[11px] font-bold text-slate-500">
+                      {requestedVehicleType === 'taxi'
+                        ? 'سيصل طلبك لسائقي التاكسي فقط'
+                        : requestedVehicleType === 'private'
+                          ? 'سيصل طلبك لسيارات الملاكي فقط'
+                          : 'أقرب تاكسي أو ملاكي متاح'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectRequestedVehicleType('taxi')}
+                      className={`p-2.5 rounded-xl border-2 text-center transition-all cursor-pointer ${
+                        requestedVehicleType === 'taxi'
+                          ? 'border-amber-500 bg-amber-50 text-[#13202C] shadow-xs'
+                          : 'border-slate-200 bg-white text-slate-700 hover:border-amber-300'
+                      }`}
+                    >
+                      <div className="text-xs sm:text-sm font-extrabold">تاكسي</div>
+                      <div className="text-[10px] font-bold text-amber-800 mt-0.5 font-mono-nums">
+                        {onlineVehicleCounts.taxi} متاح الآن
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectRequestedVehicleType('private')}
+                      className={`p-2.5 rounded-xl border-2 text-center transition-all cursor-pointer ${
+                        requestedVehicleType === 'private'
+                          ? 'border-[#13202C] bg-slate-900 text-white shadow-xs'
+                          : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400'
+                      }`}
+                    >
+                      <div className="text-xs sm:text-sm font-extrabold">ملاكي</div>
+                      <div
+                        className={`text-[10px] font-bold mt-0.5 font-mono-nums ${
+                          requestedVehicleType === 'private' ? 'text-sky-300' : 'text-sky-700'
+                        }`}
+                      >
+                        {onlineVehicleCounts.private} متاح الآن
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectRequestedVehicleType('any')}
+                      className={`p-2.5 rounded-xl border-2 text-center transition-all cursor-pointer ${
+                        requestedVehicleType === 'any'
+                          ? 'border-[#C86D24] bg-amber-50/60 text-[#9A4E12] shadow-xs'
+                          : 'border-slate-200 bg-white text-slate-700 hover:border-[#C86D24]/50'
+                      }`}
+                    >
+                      <div className="text-xs sm:text-sm font-extrabold">الكل</div>
+                      <div className="text-[10px] font-bold text-slate-500 mt-0.5 font-mono-nums">
+                        {onlineVehicleCounts.all} متاح الآن
+                      </div>
+                    </button>
+                  </div>
                 </div>
 
                 {/* Pickup & Dropoff Pickers */}
@@ -1834,7 +2224,7 @@ export function SanadCarView({
                 {selectedCar && (
                   <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs flex items-center justify-between gap-2">
                     <span className="font-bold text-[#9A4E12]">
-                      سيارة مفضلة: كابتن {selectedCar.driverName} ({selectedCar.carBrandModel})
+                      سيارة مفضلة ({SANAD_CAR_VEHICLE_TYPE_META[resolveSanadCarVehicleType(selectedCar.vehicleType)].label}): كابتن {selectedCar.driverName} ({selectedCar.carBrandModel})
                     </span>
                     <button
                       type="button"
@@ -1911,7 +2301,11 @@ export function SanadCarView({
                     )}
                     <span>
                       {fareBreakdown
-                        ? `اطلب السيارة الآن (${formatEGP(fareBreakdown.totalFareEgp)})`
+                        ? requestedVehicleType === 'taxi'
+                          ? `اطلب تاكسي الآن (${formatEGP(fareBreakdown.totalFareEgp)})`
+                          : requestedVehicleType === 'private'
+                            ? `اطلب سيارة ملاكي الآن (${formatEGP(fareBreakdown.totalFareEgp)})`
+                            : `اطلب السيارة الآن (${formatEGP(fareBreakdown.totalFareEgp)})`
                         : 'اختر الوجهة لطلب السيارة'}
                     </span>
                   </button>
@@ -1977,7 +2371,7 @@ export function SanadCarView({
                 </h3>
                 <div className="space-y-2 max-h-60 overflow-y-auto">
                   {customerRides.slice(0, 6).map((ride) => {
-                    const meta = CAR_RIDE_STATUS_META[ride.status];
+                    const meta = CAR_RIDE_STATUS_META[ride.status] ?? CAR_RIDE_STATUS_META.searching;
                     return (
                       <div
                         key={ride.id}
@@ -1998,7 +2392,11 @@ export function SanadCarView({
                         </div>
                         <div className="flex items-center justify-between text-[11px]">
                           <span className="text-slate-500">
-                            {ride.distanceKm.toFixed(1)} كم
+                            {ride.vehicleType
+                              ? SANAD_CAR_VEHICLE_TYPE_META[resolveSanadCarVehicleType(ride.vehicleType)].label
+                              : getSanadCarRidePreferenceLabel(ride.requestedVehicleType)}
+                            {' • '}
+                            {Number(ride.distanceKm || 0).toFixed(1)} كم
                             {ride.driverName ? ` • كابتن ${ride.driverName}` : ''}
                           </span>
                           <span className="font-mono-nums font-extrabold text-[#C86D24]">
@@ -2103,6 +2501,67 @@ export function SanadCarView({
               )}
 
               <form onSubmit={handleSubmitDriverApplication} className="space-y-4">
+                {/* Required Vehicle Classification: Taxi vs Private */}
+                <div className="space-y-2">
+                  <label className="block text-xs font-extrabold text-[#13202C]">
+                    تصنيف السيارة * (اختر هل السيارة تاكسي أم ملاكي)
+                  </label>
+                  <div className="grid grid-cols-2 gap-3">
+                    {(
+                      [
+                        {
+                          id: 'taxi' as const,
+                          title: 'تاكسي',
+                          subtitle: 'سيارة أجرة (تاكسي مطروح)',
+                        },
+                        {
+                          id: 'private' as const,
+                          title: 'ملاكي',
+                          subtitle: 'سيارة ملاكي خاصة',
+                        },
+                      ]
+                    ).map((option) => {
+                      const active = regVehicleType === option.id;
+                      return (
+                        <button
+                          key={option.id}
+                          type="button"
+                          onClick={() => setRegVehicleType(option.id)}
+                          className={`p-3.5 rounded-xl border-2 text-start transition-all cursor-pointer flex items-center justify-between gap-2 ${
+                            active
+                              ? option.id === 'taxi'
+                                ? 'border-amber-500 bg-amber-50 text-[#13202C] shadow-xs'
+                                : 'border-[#13202C] bg-slate-900 text-white shadow-xs'
+                              : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                          }`}
+                        >
+                          <div>
+                            <div className="text-sm font-extrabold">{option.title}</div>
+                            <div
+                              className={`text-[11px] mt-0.5 ${
+                                active && option.id === 'private' ? 'text-slate-300' : 'text-slate-500'
+                              }`}
+                            >
+                              {option.subtitle}
+                            </div>
+                          </div>
+                          <span
+                            className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                              active
+                                ? option.id === 'taxi'
+                                  ? 'border-amber-600 bg-amber-500 text-white'
+                                  : 'border-emerald-400 bg-emerald-500 text-white'
+                                : 'border-slate-300'
+                            }`}
+                          >
+                            {active && <CheckCircle2 className="w-3.5 h-3.5" />}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <div>
                     <label className="block text-xs font-bold text-[#13202C] mb-1">
@@ -2223,6 +2682,15 @@ export function SanadCarView({
                   />
                 </div>
 
+                <NationalIdPhotoUploader
+                  frontImageUrl={regIdFront}
+                  backImageUrl={regIdBack}
+                  onChangeFront={setRegIdFront}
+                  onChangeBack={setRegIdBack}
+                  storageFolder="car_driver_ids"
+                  disabled={submittingDriverApp}
+                />
+
                 <button
                   type="submit"
                   disabled={submittingDriverApp}
@@ -2247,7 +2715,7 @@ export function SanadCarView({
                 طلب تسجيل سيارتك قيد مراجعة المشرفين
               </h2>
               <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                شكراً لتسجيلك في سند كار يا كابتن <strong>{myDriverProfile.driverName}</strong>. بمجرد اعتماد المشرفين لسيارتك ({myDriverProfile.carBrandModel} — لوحة {myDriverProfile.plateNumber}) ستُفتح لك لوحة الكابتن تلقائياً هنا لتفعيل الوردية والظهور على الخريطة.
+                شكراً لتسجيلك في سند كار يا كابتن <strong>{myDriverProfile.driverName}</strong>. بمجرد اعتماد المشرفين لسيارتك ({SANAD_CAR_VEHICLE_TYPE_META[resolveSanadCarVehicleType(myDriverProfile.vehicleType)].label} • {myDriverProfile.carBrandModel} — لوحة {myDriverProfile.plateNumber}) ستُفتح لك لوحة الكابتن تلقائياً هنا لتفعيل الوردية والظهور على الخريطة.
               </p>
               <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-xs font-extrabold">
                 <span>{CAR_DRIVER_STATUS_META.pending.label}</span>
@@ -2285,6 +2753,11 @@ export function SanadCarView({
                       {myDriverProfile.isOnline
                         ? 'الوردية مفعّلة — سيارتك ظاهرة الآن على خريطة مطروح'
                         : 'الوردية مغلقة — سيارتك غير ظاهرة حالياً'}
+                    </span>
+                    <span
+                      className={`text-xs font-extrabold px-2.5 py-1 rounded-lg border ${SANAD_CAR_VEHICLE_TYPE_META[myDriverVehicleType].badgeClass}`}
+                    >
+                      {SANAD_CAR_VEHICLE_TYPE_META[myDriverVehicleType].label}
                     </span>
                     <span className="text-xs font-mono-nums font-bold px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[#13202C]">
                       {myDriverProfile.carBrandModel} • {myDriverProfile.plateNumber}
@@ -2345,31 +2818,90 @@ export function SanadCarView({
               )}
 
               {/* Driver Stats Row */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                 <div className="rounded-xl bg-white border border-slate-200 p-3.5">
                   <div className="text-[11px] text-slate-500 font-bold">مشاوير مكتملة</div>
                   <div className="font-mono-nums text-xl font-extrabold text-[#13202C]">
                     {completedDriverStats.count}
                   </div>
+                  <div className="text-[10px] text-slate-500 font-bold mt-0.5">
+                    طلبات متاحة ({SANAD_CAR_VEHICLE_TYPE_META[myDriverVehicleType].label}):{' '}
+                    <span className="font-mono-nums text-[#C86D24]">{prioritizedSearchingRides.length}</span>
+                  </div>
                 </div>
                 <div className="rounded-xl bg-white border border-slate-200 p-3.5">
                   <div className="text-[11px] text-slate-500 font-bold">إجمالي الأجرة المحصّلة</div>
-                  <div className="font-mono-nums text-xl font-extrabold text-emerald-700">
-                    {formatEGP(completedDriverStats.totalEarned)}
+                  <div className="font-mono-nums text-xl font-extrabold text-[#13202C]">
+                    {formatEGP(completedDriverStats.totalFare)}
+                  </div>
+                  <div className="text-[10px] text-slate-500 font-semibold mt-0.5">
+                    قبل خصم عمولة الشركة
                   </div>
                 </div>
-                <div className="rounded-xl bg-white border border-slate-200 p-3.5 col-span-2 sm:col-span-1">
-                  <div className="text-[11px] text-slate-500 font-bold">طلبات متاحة الآن في مطروح</div>
-                  <div className="font-mono-nums text-xl font-extrabold text-[#C86D24]">
-                    {searchingRides.length}
+                <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 p-3.5">
+                  <div className="text-[11px] text-emerald-800 font-bold">صافي حسابك (بعد الخصم)</div>
+                  <div className="font-mono-nums text-xl font-extrabold text-emerald-700">
+                    {formatEGP(completedDriverStats.totalNet)}
+                  </div>
+                  <div className="text-[10px] text-emerald-700 font-semibold mt-0.5">
+                    بعد خصم {MATROUH_CAR_PRICING.companyCommissionPercent}% عمولة سند
+                  </div>
+                </div>
+                <div
+                  className={`rounded-xl border p-3.5 ${
+                    completedDriverStats.unsettledCashCommission > 0
+                      ? 'bg-amber-50 border-amber-300'
+                      : 'bg-white border-slate-200'
+                  }`}
+                >
+                  <div className="text-[11px] text-amber-900 font-bold">
+                    عمولة شركة سند ({MATROUH_CAR_PRICING.companyCommissionPercent}%)
+                  </div>
+                  <div className="font-mono-nums text-xl font-extrabold text-rose-700">
+                    {formatEGP(completedDriverStats.totalCommission)}
+                  </div>
+                  <div className="text-[10px] font-extrabold mt-0.5">
+                    {completedDriverStats.unsettledCashCommission > 0 ? (
+                      <span className="text-amber-900">
+                        مستحق التوريد للشركة:{' '}
+                        <span className="font-mono-nums text-rose-700">
+                          {formatEGP(completedDriverStats.unsettledCashCommission)}
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="text-emerald-700">تمت التسوية والتحصيل بالكامل ✓</span>
+                    )}
                   </div>
                 </div>
               </div>
 
+              {completedDriverStats.unsettledCashCommission > 0 && (
+                <div className="rounded-xl bg-amber-50 border border-amber-300 p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 text-xs">
+                  <div className="flex items-start gap-2.5 text-amber-950">
+                    <Wallet className="w-4 h-4 text-[#C86D24] shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <div className="font-extrabold">
+                        رصيد عمولة شركة سند المستحق للتحصيل منك:{' '}
+                        <span className="font-mono-nums text-rose-700">
+                          {formatEGP(completedDriverStats.unsettledCashCommission)}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-amber-900 font-medium">
+                        يتم خصم {MATROUH_CAR_PRICING.companyCommissionPercent}% عمولة شركة سند من قيمة كل مشوار كاش (عن{' '}
+                        <span className="font-mono-nums font-bold">{completedDriverStats.unsettledCashCount}</span>{' '}
+                        مشوار مكتمل غير مسوّى) وتُسجّل الإدارة التحصيل فور توريد العمولة.
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
                 {/* Active Ride or Incoming Requests Queue */}
                 <div className="lg:col-span-6 space-y-4">
-                  {activeDriverRide ? (
+                  {activeDriverRide ? (() => {
+                    const activeComm = resolveCarRideCommission(activeDriverRide);
+                    return (
                     <div className="rounded-2xl border-2 border-emerald-500 bg-white p-5 shadow-sm space-y-4">
                       <div className="flex items-center justify-between gap-2">
                         <div>
@@ -2379,8 +2911,32 @@ export function SanadCarView({
                           </div>
                         </div>
                         <span className="font-mono-nums text-lg font-extrabold text-[#C86D24]">
-                          {formatEGP(activeDriverRide.totalFareEgp)}
+                          {formatEGP(activeComm.totalFareEgp)}
                         </span>
+                      </div>
+
+                      {/* Transparent 3-part Fare & Sanad Commission Breakdown */}
+                      <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-50 border border-slate-200 p-2.5 text-center">
+                        <div>
+                          <div className="text-[10px] text-slate-500 font-bold">أجرة المشوار</div>
+                          <div className="font-mono-nums text-xs sm:text-sm font-extrabold text-[#13202C]">
+                            {formatEGP(activeComm.totalFareEgp)}
+                          </div>
+                        </div>
+                        <div className="border-x border-slate-200 px-1">
+                          <div className="text-[10px] text-rose-700 font-bold">
+                            عمولة سند ({activeComm.commissionPercent}%)
+                          </div>
+                          <div className="font-mono-nums text-xs sm:text-sm font-extrabold text-rose-700">
+                            - {formatEGP(activeComm.commissionAmountEgp)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-emerald-700 font-bold">صافي حسابك</div>
+                          <div className="font-mono-nums text-xs sm:text-sm font-extrabold text-emerald-700">
+                            {formatEGP(activeComm.driverNetEgp)}
+                          </div>
+                        </div>
                       </div>
 
                       <div>
@@ -2431,7 +2987,7 @@ export function SanadCarView({
                           <strong className="text-[#C86D24]">الوجهة:</strong> {activeDriverRide.dropoffLabel}
                         </div>
                         <div className="text-slate-600 font-bold">
-                          المسافة: {activeDriverRide.distanceKm.toFixed(1)} كم • المدة التقديرية: ~{activeDriverRide.durationMin} د
+                          المسافة: {Number(activeDriverRide.distanceKm || 0).toFixed(1)} كم • المدة التقديرية: ~{activeDriverRide.durationMin || 0} د
                         </div>
                         {activeDriverRide.notes && (
                           <div className="text-amber-800 bg-amber-50 p-2 rounded-lg border border-amber-200">
@@ -2519,7 +3075,8 @@ export function SanadCarView({
                         )}
                       </div>
                     </div>
-                  ) : (
+                    );
+                  })() : (
                     <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-3">
                       <div className="flex items-center justify-between gap-2">
                         <h3 className="text-sm font-extrabold text-[#13202C] flex items-center gap-2">
@@ -2545,6 +3102,7 @@ export function SanadCarView({
                         <div className="space-y-3">
                           {prioritizedSearchingRides.map((ride) => {
                             const isTargetedToMe = ride.preferredDriverId === userUid;
+                            const rideComm = resolveCarRideCommission(ride);
                             return (
                               <div
                                 key={ride.id}
@@ -2555,9 +3113,24 @@ export function SanadCarView({
                                 }`}
                               >
                                 <div className="flex items-center justify-between gap-2">
-                                  <div className="flex items-center gap-2">
+                                  <div className="flex flex-wrap items-center gap-1.5">
                                     <span className="font-mono-nums text-xs font-extrabold text-[#13202C]">
                                       #{ride.rideNumber}
+                                    </span>
+                                    <span
+                                      className={`text-[10px] font-extrabold px-2 py-0.5 rounded border ${
+                                        ride.requestedVehicleType === 'taxi'
+                                          ? 'bg-amber-100 text-amber-950 border-amber-300'
+                                          : ride.requestedVehicleType === 'private'
+                                            ? 'bg-sky-100 text-sky-950 border-sky-300'
+                                            : 'bg-slate-100 text-slate-700 border-slate-200'
+                                      }`}
+                                    >
+                                      {ride.requestedVehicleType === 'taxi'
+                                        ? 'طلب تاكسي'
+                                        : ride.requestedVehicleType === 'private'
+                                          ? 'طلب ملاكي'
+                                          : 'تاكسي أو ملاكي'}
                                     </span>
                                     {isTargetedToMe && (
                                       <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-[#C86D24] text-white">
@@ -2566,8 +3139,29 @@ export function SanadCarView({
                                     )}
                                   </div>
                                   <span className="font-mono-nums text-base font-extrabold text-emerald-700">
-                                    {formatEGP(ride.totalFareEgp)}
+                                    {formatEGP(rideComm.totalFareEgp)}
                                   </span>
+                                </div>
+
+                                <div className="grid grid-cols-3 gap-1.5 rounded-lg bg-white border border-slate-200 px-2 py-1.5 text-center text-[11px]">
+                                  <div>
+                                    <div className="text-[10px] text-slate-500">الأجرة</div>
+                                    <div className="font-mono-nums font-extrabold text-[#13202C]">
+                                      {formatEGP(rideComm.totalFareEgp)}
+                                    </div>
+                                  </div>
+                                  <div className="border-x border-slate-200">
+                                    <div className="text-[10px] text-rose-700">عمولة سند ({rideComm.commissionPercent}%)</div>
+                                    <div className="font-mono-nums font-extrabold text-rose-700">
+                                      - {formatEGP(rideComm.commissionAmountEgp)}
+                                    </div>
+                                  </div>
+                                  <div>
+                                    <div className="text-[10px] text-emerald-700">صافيك</div>
+                                    <div className="font-mono-nums font-extrabold text-emerald-700">
+                                      {formatEGP(rideComm.driverNetEgp)}
+                                    </div>
+                                  </div>
                                 </div>
 
                                 <div>
@@ -2588,7 +3182,7 @@ export function SanadCarView({
                                     <strong className="text-[#C86D24]">إلى:</strong> {ride.dropoffLabel}
                                   </div>
                                   <div className="text-[11px] text-slate-500">
-                                    العميل: {ride.customerName} • {ride.distanceKm.toFixed(1)} كم (~{ride.durationMin} دقيقة)
+                                    العميل: {ride.customerName} • {Number(ride.distanceKm || 0).toFixed(1)} كم (~{ride.durationMin || 0} دقيقة)
                                   </div>
                                 </div>
 
@@ -2616,41 +3210,135 @@ export function SanadCarView({
                       موقع سيارتك الحالي على الخريطة (اضغط على الخريطة لتحديث موقعك يدوياً إن لزم)
                     </span>
                   </div>
-                  <SanadCarMap
-                    onlineCars={onlineCars}
-                    selectedCarId={userUid}
-                    onSelectCar={() => {}}
-                    pickup={
-                      activeDriverRide
-                        ? { lat: activeDriverRide.pickupLat, lng: activeDriverRide.pickupLng }
-                        : driverManualPin
-                    }
-                    dropoff={
-                      activeDriverRide
-                        ? { lat: activeDriverRide.dropoffLat, lng: activeDriverRide.dropoffLng }
-                        : null
-                    }
-                    activeDriverLocation={driverManualPin}
-                    activeDriverLabel="موقع سيارتك"
-                    liveTrackingActive={Boolean(activeDriverRide)}
-                    liveTrackingStage={
-                      activeDriverRide
-                        ? (activeDriverRide.status as SanadCarLiveStage)
-                        : null
-                    }
-                    mapPickMode="driver_pin"
-                    onMapPickPoint={(pt) => {
-                      setDriverManualPin(pt);
-                      if (myDriverProfile.isOnline || activeDriverRide) {
-                        void syncDriverCoords(pt.lat, pt.lng, true);
+                  <ErrorBoundary
+                    variant="section"
+                    resetKey={`driver-map-${activeDriverRide?.id ?? 'idle'}-${activeDriverRide?.status ?? 'none'}`}
+                  >
+                    <SanadCarMap
+                      onlineCars={onlineCars}
+                      selectedCarId={userUid}
+                      onSelectCar={noopSelectCar}
+                      pickup={driverMapPickup}
+                      dropoff={driverMapDropoff}
+                      activeDriverLocation={driverManualPin}
+                      activeDriverLabel="موقع سيارتك"
+                      liveTrackingActive={Boolean(activeDriverRide)}
+                      liveTrackingStage={
+                        activeDriverRide
+                          ? (activeDriverRide.status as SanadCarLiveStage)
+                          : null
                       }
-                    }}
-                    onOutOfMatrouhAttempt={handleOutOfMatrouh}
-                    showPlacesSearch={false}
-                    heightClassName="h-[340px] sm:h-[400px]"
-                  />
+                      mapPickMode="driver_pin"
+                      onMapPickPoint={handleDriverMapPickPoint}
+                      onOutOfMatrouhAttempt={handleOutOfMatrouh}
+                      showPlacesSearch={false}
+                      heightClassName="h-[340px] sm:h-[400px]"
+                    />
+                  </ErrorBoundary>
                 </div>
               </div>
+
+              {/* Completed Local Rides Accounting & Sanad Commission Ledger */}
+              {completedDriverStats.completed.length > 0 && (
+                <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-3.5 shadow-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm sm:text-base font-extrabold text-[#13202C] flex items-center gap-2">
+                      <Receipt className="w-5 h-5 text-[#C86D24]" />
+                      <span>كشف حساب مشاويري المكتملة وعمولة شركة سند ({completedDriverStats.count})</span>
+                    </h3>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-extrabold">
+                      <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-mono-nums">
+                        صافيك: {formatEGP(completedDriverStats.totalNet)}
+                      </span>
+                      <span
+                        className={`px-2.5 py-1 rounded-lg border font-mono-nums ${
+                          completedDriverStats.unsettledCashCommission > 0
+                            ? 'bg-amber-50 text-rose-700 border-amber-300'
+                            : 'bg-slate-100 text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        عمولة مستحقة للتحصيل: {formatEGP(completedDriverStats.unsettledCashCommission)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {completedDriverStats.completed.slice(0, 15).map((ride) => {
+                      const comm = resolveCarRideCommission(ride);
+                      const isCash = !ride.paymentMethod || ride.paymentMethod === 'cod';
+                      return (
+                        <div
+                          key={ride.id}
+                          className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono-nums font-extrabold text-[#13202C]">
+                                #{ride.rideNumber}
+                              </span>
+                              <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700">
+                                {isCash ? 'تحصيل كاش' : 'دفع إلكتروني'}
+                              </span>
+                              <span className="text-slate-600 font-semibold">
+                                العميل: {ride.customerName}
+                              </span>
+                            </div>
+
+                            {isCash ? (
+                              ride.commissionSettled ? (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-extrabold px-2.5 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>تم تحصيل عمولة سند ✓</span>
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-extrabold px-2.5 py-0.5 rounded-lg bg-amber-100 text-amber-950 border border-amber-300">
+                                  <span>عمولة مستحقة للتوريد ({formatEGP(comm.commissionAmountEgp)})</span>
+                                </span>
+                              )
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-extrabold px-2.5 py-0.5 rounded-lg bg-sky-100 text-sky-900 border border-sky-200">
+                                <span>عمولة مخصومة إلكترونياً</span>
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="text-[11px] text-slate-600 flex flex-wrap gap-x-3 gap-y-1">
+                            <span>
+                              <strong className="text-emerald-700">من:</strong> {ride.pickupLabel}
+                            </span>
+                            <span>
+                              <strong className="text-[#C86D24]">إلى:</strong> {ride.dropoffLabel}
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-3 gap-2 rounded-lg bg-white border border-slate-200 p-2 text-center">
+                            <div>
+                              <div className="text-[10px] text-slate-500 font-bold">إجمالي المشوار</div>
+                              <div className="font-mono-nums text-xs sm:text-sm font-extrabold text-[#13202C]">
+                                {formatEGP(comm.totalFareEgp)}
+                              </div>
+                            </div>
+                            <div className="border-x border-slate-200 px-1">
+                              <div className="text-[10px] text-rose-700 font-bold">
+                                خصم عمولة سند ({comm.commissionPercent}%)
+                              </div>
+                              <div className="font-mono-nums text-xs sm:text-sm font-extrabold text-rose-700">
+                                - {formatEGP(comm.commissionAmountEgp)}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[10px] text-emerald-700 font-bold">صافي حساب الكابتن</div>
+                              <div className="font-mono-nums text-xs sm:text-sm font-extrabold text-emerald-700">
+                                {formatEGP(comm.driverNetEgp)}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* Assigned Inter-Governorate Trips for this Car Owner (Shows 100% Net Driver Payout) */}
               {myDriverIntercityTrips.length > 0 && (
@@ -2666,7 +3354,9 @@ export function SanadCarView({
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
                     {myDriverIntercityTrips.map((trip) => {
-                      const st = CAR_INTERCITY_STATUS_META[trip.status];
+                      const st =
+                        CAR_INTERCITY_STATUS_META[trip.status] ??
+                        CAR_INTERCITY_STATUS_META.pending_quote;
                       const currentStage = trip.liveTripStage || 'scheduled';
                       const isTripBusy = intercityBusyId === trip.id;
                       const isBeach = trip.serviceKind === 'beaches';

@@ -54,7 +54,7 @@ export function MealCustomizeModal({
   );
 
   const extrasBase = computeMealExtrasBasePrice(chosenSize, chosenAddons);
-  const unitFinalPrice = calculateFinalUnitPrice(product.basePrice + extrasBase, paymentMethod);
+  const unitFinalPrice = calculateFinalUnitPrice(product.basePrice + extrasBase, paymentMethod, product.category);
   const totalFinalPrice = unitFinalPrice * qty;
   const monthlyPrice =
     paymentMethod === 'installment3' ? calculateMonthlyAmount(totalFinalPrice, paymentMethod) : null;
@@ -157,7 +157,7 @@ export function MealCustomizeModal({
                         }`}
                       >
                         {formatEGP(
-                          calculateFinalUnitPrice(product.basePrice + size.extraPrice, paymentMethod)
+                          calculateFinalUnitPrice(product.basePrice + size.extraPrice, paymentMethod, product.category)
                         )}
                       </span>
                     </button>

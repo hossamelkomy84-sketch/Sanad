@@ -14,6 +14,7 @@ import {
   BellRing,
   Bike,
   CheckCircle2,
+  ChefHat,
   ClipboardCheck,
   Clock,
   CreditCard,
@@ -24,6 +25,7 @@ import {
   LocateFixed,
   MapPin,
   MessageSquare,
+  Navigation,
   Package,
   PackageCheck,
   Phone,
@@ -64,7 +66,7 @@ import {
 } from '../utils/paymob';
 import { sendSanadNotification } from '../utils/sanadNotifications';
 import { TrackExtraServicesSection } from './TrackExtraServicesSection';
-import { LiveVehicleTrackerMap } from './LiveVehicleTrackerMap';
+import { LiveVehicleEta, LiveVehicleTrackerMap } from './LiveVehicleTrackerMap';
 import { OrderCourierChatPanel } from './OrderCourierChatPanel';
 
 interface OrderTrackingViewProps {
@@ -81,45 +83,90 @@ interface OrderTrackingViewProps {
 }
 
 interface TrackingMilestone {
-  status: Exclude<OrderStatus, 'cancelled'>;
+  key: string;
   label: string;
+  shortLabel: string;
   description: string;
   icon: typeof ClipboardCheck;
 }
 
-const TRACKING_MILESTONES: TrackingMilestone[] = [
+const SIX_STEP_MILESTONES: TrackingMilestone[] = [
   {
-    status: 'pending',
-    label: 'تم استلام الأوردر للمطعم أو المحل',
-    description: 'وصل طلبك للمطعم أو المحل بنجاح وجارٍ البدء في تحضيره.',
-    icon: Store,
+    key: 'preparing_food',
+    label: 'تحضير الطعام بالمطعم',
+    shortLabel: 'تحضير الطعام',
+    description: 'وصل طلبك للمطعم أو المتجر بنجاح وجاري تحضيره وتجهيزه الآن.',
+    icon: ChefHat,
   },
   {
-    status: 'confirmed',
-    label: 'تم تجهيز الأوردر والانتهاء',
-    description: 'تم الانتهاء من تجهيز وتغليف طلبك بالكامل وجاهز للاستلام.',
+    key: 'ready_at_restaurant',
+    label: 'تم الانتهاء من الأوردر في المطعم',
+    shortLabel: 'خلص في المطعم',
+    description: 'انتهى تحضير وتغليف طلبك بالكامل في المطعم وجاهز لاستلام المندوب.',
     icon: Package,
   },
   {
-    status: 'preparing',
-    label: 'جاري إرسال الدليفري',
-    description: 'جاري إرسال مندوب الدليفري للمطعم أو المحل لاستلام طلبك.',
+    key: 'courier_dispatched_to_restaurant',
+    label: 'جاري إرسال المندوب للمطعم',
+    shortLabel: 'المندوب للمطعم',
+    description: 'تم إسناد طلبك لمندوب الدليفري وهو متجه الآن للمطعم لاستلام الأوردر.',
     icon: Bike,
   },
   {
-    status: 'out_for_delivery',
-    label: 'تم استلام الدليفري للأوردر',
+    key: 'courier_picked_up',
+    label: 'المندوب استلم الأوردر',
+    shortLabel: 'المندوب استلم',
+    description: 'استلم مندوب الدليفري طلبك من المطعم بنجاح وراجع كافة الأصناف.',
+    icon: Store,
+  },
+  {
+    key: 'on_the_way_to_customer',
+    label: 'جاري إرسال الأوردر إليك',
+    shortLabel: 'في الطريق إليك',
     description:
-      'استلم الدليفري طلبك الآن — يمكنك تتبع مكانه مباشرة على الخريطة ومراسلته أو الاتصال به تليفونياً.',
+      'المندوب في الطريق إليك الآن — تابع مكانه لحظياً على الخريطة والوقت المتبقي لوصوله.',
     icon: Truck,
   },
   {
-    status: 'delivered',
-    label: 'تم توصيل الأوردر',
-    description: 'تم توصيل الطلب بنجاح — نتمنى لك تجربة رائعة مع سند.',
+    key: 'delivered',
+    label: 'تم تسليم الأوردر',
+    shortLabel: 'تم التسليم',
+    description: 'تم تسليم الطلب بنجاح — بالهنا والشفا ونتمنى لك تجربة رائعة مع سند.',
     icon: PackageCheck,
   },
 ];
+
+function resolveOrderSixStepIndex(order: Order, nowMs: number): number {
+  if (order.status === 'delivered' || order.deliveryStage === 'delivered') return 5;
+  if (order.status === 'out_for_delivery' || order.deliveryStage === 'on_the_way_to_customer') {
+    return 4;
+  }
+  if (order.deliveryStage === 'courier_picked_up') return 3;
+  if (order.deliveryStage === 'courier_dispatched_to_restaurant' || Boolean(order.assignedCourierId)) {
+    return 2;
+  }
+  const prepExpired =
+    order.restaurantPrepStatus === 'preparing' &&
+    typeof order.restaurantPrepReadyAtMs === 'number' &&
+    order.restaurantPrepReadyAtMs > 0 &&
+    nowMs >= order.restaurantPrepReadyAtMs;
+  if (
+    order.deliveryStage === 'ready_at_restaurant' ||
+    order.restaurantPrepStatus === 'ready_for_pickup' ||
+    prepExpired ||
+    order.status === 'confirmed'
+  ) {
+    return 1;
+  }
+  return 0;
+}
+
+function formatCountdownMmSs(remainingSec: number): string {
+  const safe = Math.max(0, Math.floor(remainingSec));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
 
 const ALL_STATUS_FILTERS: Array<{ id: OrderStatus | 'all'; label: string }> = [
   { id: 'all', label: 'جميع الطلبات' },
@@ -195,6 +242,75 @@ export function OrderTrackingView({
   const [alertsFeedback, setAlertsFeedback] = useState<string | null>(null);
   const [openChatOrderId, setOpenChatOrderId] = useState<string | null>(null);
   const [sharingCustomerLocOrderId, setSharingCustomerLocOrderId] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [etaByOrderId, setEtaByOrderId] = useState<Record<string, LiveVehicleEta | null>>({});
+  const [liveStepAlert, setLiveStepAlert] = useState<{
+    orderNumber: string;
+    stepIndex: number;
+    label: string;
+    description: string;
+  } | null>(null);
+  const prevStageByOrderRef = useRef<Record<string, number>>({});
+  const initializedStagesRef = useRef(false);
+
+  const hasActivePrepCountdown = useMemo(
+    () =>
+      orders.some(
+        (o) =>
+          o.status !== 'cancelled' &&
+          o.status !== 'delivered' &&
+          o.restaurantPrepStatus === 'preparing' &&
+          typeof o.restaurantPrepReadyAtMs === 'number' &&
+          o.restaurantPrepReadyAtMs > 0
+      ),
+    [orders]
+  );
+
+  useEffect(() => {
+    if (!hasActivePrepCountdown) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasActivePrepCountdown]);
+
+  // Dynamic live stage-transition alert banner whenever an active order advances through the 6 stages
+  useEffect(() => {
+    if (loading || orders.length === 0) return;
+    const prevMap = prevStageByOrderRef.current;
+    if (!initializedStagesRef.current) {
+      const init: Record<string, number> = {};
+      for (const o of orders) {
+        init[o.id] = resolveOrderSixStepIndex(o, nowMs);
+      }
+      prevStageByOrderRef.current = init;
+      initializedStagesRef.current = true;
+      return;
+    }
+
+    for (const o of orders) {
+      if (o.status === 'cancelled') continue;
+      const nextIdx = resolveOrderSixStepIndex(o, nowMs);
+      const prevIdx = prevMap[o.id];
+      if (typeof prevIdx === 'number' && nextIdx > prevIdx) {
+        const milestone = SIX_STEP_MILESTONES[nextIdx];
+        if (milestone) {
+          setLiveStepAlert({
+            orderNumber: o.orderNumber,
+            stepIndex: nextIdx,
+            label: milestone.label,
+            description: milestone.description,
+          });
+          if (alertsGranted) {
+            void showOrderStatusNotification({
+              id: `${o.id}-stage-${nextIdx}`,
+              orderNumber: o.orderNumber,
+              status: o.status,
+            });
+          }
+        }
+      }
+      prevMap[o.id] = nextIdx;
+    }
+  }, [orders, nowMs, loading, alertsGranted]);
 
   function handleShareCustomerLocation(order: Order) {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
@@ -483,8 +599,8 @@ export function OrderTrackingView({
             {isSupervisor ? 'تتبع وإدارة حالات الطلبات' : 'تتبع الطلبات'}
           </h1>
           <p className="text-xs text-slate-500 mt-1">
-            تتغير حالة الطلب تلقائياً: قيد المراجعة ← تم الاستلام ← جاري التجهيز ← جاري التوصيل ←
-            تم التوصيل أو الإلغاء
+            تتبع ديناميكي حي لكل خطوة: تحضير الطعام ← تم الانتهاء في المطعم ← جاري إرسال المندوب للمطعم ←
+            المندوب استلم الأوردر ← جاري إرساله إليك على الخريطة ← تم التسليم
           </p>
         </div>
 
@@ -665,6 +781,44 @@ export function OrderTrackingView({
         </div>
       )}
 
+      {liveStepAlert && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-2xl border-2 border-emerald-400 bg-gradient-to-l from-emerald-50 via-white to-amber-50/70 px-4 py-3.5 shadow-sm flex items-start justify-between gap-3"
+        >
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+              <BellRing className="w-5 h-5 animate-bounce" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-extrabold text-emerald-800 bg-emerald-100 border border-emerald-200 px-2 py-0.5 rounded-md">
+                  إشعار حي · خطوة {liveStepAlert.stepIndex + 1} من 6
+                </span>
+                <span className="font-mono-nums text-xs font-extrabold text-[#13202C]">
+                  طلب #{liveStepAlert.orderNumber}
+                </span>
+              </div>
+              <div className="text-sm font-extrabold text-[#13202C] mt-1">
+                {liveStepAlert.label}
+              </div>
+              <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
+                {liveStepAlert.description}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setLiveStepAlert(null)}
+            aria-label="إغلاق الإشعار"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-[#13202C] hover:bg-slate-100 shrink-0 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {feedbackMsg && (
         <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-xl px-4 py-3 text-xs font-semibold flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -728,7 +882,24 @@ export function OrderTrackingView({
             const paymentLabel =
               PAYMENT_METHOD_LABELS[order.paymentMethod]?.label ?? order.paymentMethod;
             const isCancelled = order.status === 'cancelled';
-            const currentMilestone = TRACKING_MILESTONES.find((m) => m.status === order.status);
+            const sixStepIndex = resolveOrderSixStepIndex(order, nowMs);
+            const currentMilestone = SIX_STEP_MILESTONES[sixStepIndex] ?? SIX_STEP_MILESTONES[0];
+            const prepRemSec =
+              order.restaurantPrepStatus === 'preparing' &&
+              typeof order.restaurantPrepReadyAtMs === 'number' &&
+              order.restaurantPrepReadyAtMs > 0
+                ? Math.max(0, Math.ceil((order.restaurantPrepReadyAtMs - nowMs) / 1000))
+                : 0;
+            const prepTotalSec = Math.max(60, (order.restaurantPrepMinutes || 15) * 60);
+            const prepProgressPct =
+              prepRemSec > 0
+                ? Math.min(100, Math.max(4, Math.round(((prepTotalSec - prepRemSec) / prepTotalSec) * 100)))
+                : 100;
+            const showLiveCourierMap =
+              !isCancelled &&
+              order.status !== 'delivered' &&
+              (order.status === 'out_for_delivery' || Boolean(order.assignedCourierId));
+            const liveEta = etaByOrderId[order.id] ?? null;
             const isUpdating = updatingOrderId === order.id;
 
             return (
@@ -1152,40 +1323,88 @@ export function OrderTrackingView({
                     </div>
                   ) : (
                     <div className="space-y-4">
-                      {/* Current Stage Highlight Box */}
+                      {/* Dynamic Current Stage Notification Highlight Box */}
                       {currentMilestone && (
-                        <div className="rounded-xl bg-[#F8F9FA] border border-slate-200/80 px-4 py-3 flex items-center gap-3">
-                          <div className="w-9 h-9 rounded-lg bg-[#C86D24]/15 text-[#C86D24] flex items-center justify-center shrink-0">
-                            <currentMilestone.icon className="w-5 h-5" />
-                          </div>
-                          <div>
-                            <div className="text-xs font-bold text-[#13202C]">
-                              المرحلة الحالية: {currentMilestone.label}
+                        <div
+                          className={`rounded-2xl border px-4 py-3.5 space-y-2.5 transition-colors ${
+                            sixStepIndex === 5
+                              ? 'bg-emerald-50/80 border-emerald-200'
+                              : sixStepIndex >= 2
+                                ? 'bg-gradient-to-l from-amber-50/90 via-white to-emerald-50/50 border-[#C86D24]/45'
+                                : 'bg-gradient-to-l from-amber-50/70 to-white border-amber-200/90'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2.5">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div
+                                className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 shadow-xs ${
+                                  sixStepIndex === 5
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-[#C86D24] text-white'
+                                }`}
+                              >
+                                <currentMilestone.icon className="w-5 h-5" />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[#13202C]">
+                                    خطوة {sixStepIndex + 1} من 6
+                                  </span>
+                                  <span className="text-xs sm:text-sm font-extrabold text-[#13202C]">
+                                    {currentMilestone.label}
+                                  </span>
+                                </div>
+                                <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
+                                  {currentMilestone.description}
+                                </p>
+                              </div>
                             </div>
-                            <p className="text-xs text-slate-600 mt-0.5">
-                              {currentMilestone.description}
-                            </p>
+
+                            {sixStepIndex === 0 && prepRemSec > 0 && (
+                              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#13202C] text-amber-300 text-xs font-extrabold shrink-0">
+                                <Clock className="w-3.5 h-3.5" />
+                                <span>متبقي للجاهزية:</span>
+                                <span className="font-mono-nums text-sm text-white" dir="ltr">
+                                  {formatCountdownMmSs(prepRemSec)}
+                                </span>
+                              </div>
+                            )}
                           </div>
+
+                          {sixStepIndex === 0 && prepRemSec > 0 && (
+                            <div className="space-y-1">
+                              <div className="h-2 w-full rounded-full bg-amber-100 overflow-hidden">
+                                <div
+                                  className="h-full bg-gradient-to-l from-[#C86D24] to-emerald-500 transition-all duration-1000"
+                                  style={{ width: `${prepProgressPct}%` }}
+                                />
+                              </div>
+                              <div className="flex items-center justify-between text-[11px] text-slate-500 font-semibold">
+                                <span>المطعم حدد وقت التحضير ({order.restaurantPrepMinutes || 15} دقيقة)</span>
+                                <span>سيتم إخطارك تلقائياً فور انتهاء التحضير وإرسال المندوب</span>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       )}
 
-                      {/* 5-Stage Visual Stepper */}
-                      <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
-                        {TRACKING_MILESTONES.map((step, idx) => {
+                      {/* 6-Stage Dynamic Visual Stepper */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+                        {SIX_STEP_MILESTONES.map((step, idx) => {
                           const Icon = step.icon;
-                          const isCompleted = idx < meta.stepIndex;
-                          const isCurrent = idx === meta.stepIndex;
-                          const isReached = idx <= meta.stepIndex;
+                          const isCompleted = idx < sixStepIndex;
+                          const isCurrent = idx === sixStepIndex;
+                          const isReached = idx <= sixStepIndex;
 
                           return (
                             <div
-                              key={step.status}
-                              className={`relative rounded-xl border p-3 flex sm:flex-col items-center sm:items-start gap-3 sm:gap-2 transition-colors ${
+                              key={step.key}
+                              className={`relative rounded-xl border p-3 flex sm:flex-col items-center sm:items-start gap-3 sm:gap-2 transition-all ${
                                 isCurrent
-                                  ? 'bg-amber-50/70 border-[#C86D24] shadow-2xs'
+                                  ? 'bg-amber-50/85 border-[#C86D24] shadow-xs ring-1 ring-[#C86D24]/25'
                                   : isCompleted
-                                  ? 'bg-emerald-50/50 border-emerald-200'
-                                  : 'bg-slate-50/60 border-slate-200/70'
+                                    ? 'bg-emerald-50/60 border-emerald-200'
+                                    : 'bg-slate-50/60 border-slate-200/70'
                               }`}
                             >
                               <div className="flex items-center justify-between w-auto sm:w-full gap-2">
@@ -1194,8 +1413,8 @@ export function OrderTrackingView({
                                     isCurrent
                                       ? 'bg-[#C86D24] text-white'
                                       : isCompleted
-                                      ? 'bg-emerald-600 text-white'
-                                      : 'bg-white border border-slate-200 text-slate-400'
+                                        ? 'bg-emerald-600 text-white'
+                                        : 'bg-white border border-slate-200 text-slate-400'
                                   }`}
                                 >
                                   <Icon className="w-4 h-4" />
@@ -1205,8 +1424,8 @@ export function OrderTrackingView({
                                     isCurrent
                                       ? 'text-[#C86D24]'
                                       : isCompleted
-                                      ? 'text-emerald-700'
-                                      : 'text-slate-400'
+                                        ? 'text-emerald-700'
+                                        : 'text-slate-400'
                                   }`}
                                 >
                                   0{idx + 1}
@@ -1215,7 +1434,7 @@ export function OrderTrackingView({
 
                               <div className="min-w-0 flex-1 sm:w-full">
                                 <div
-                                  className={`text-xs font-bold ${
+                                  className={`text-xs font-bold leading-snug ${
                                     isReached ? 'text-[#13202C]' : 'text-slate-400'
                                   }`}
                                 >
@@ -1226,15 +1445,17 @@ export function OrderTrackingView({
                                     isCurrent
                                       ? 'text-[#C86D24] font-semibold'
                                       : isCompleted
-                                      ? 'text-emerald-700'
-                                      : 'text-slate-400'
+                                        ? 'text-emerald-700 font-semibold'
+                                        : 'text-slate-400'
                                   }`}
                                 >
                                   {isCurrent
-                                    ? 'الحالة الآن'
+                                    ? idx === 0 && prepRemSec > 0
+                                      ? `متبقي ${formatCountdownMmSs(prepRemSec)}`
+                                      : 'المرحلة الحالية الآن'
                                     : isCompleted
-                                    ? 'مكتملة'
-                                    : 'المرحلة التالية'}
+                                      ? 'تمت بنجاح ✓'
+                                      : 'المرحلة التالية'}
                                 </div>
                               </div>
                             </div>
@@ -1242,8 +1463,8 @@ export function OrderTrackingView({
                         })}
                       </div>
 
-                      {/* Stage 4: Live Courier Tracking Map, Direct Phone Call & In-App Chat */}
-                      {order.status === 'out_for_delivery' && (
+                      {/* Live Courier Map + Dynamic ETA Banner + Direct Phone Call & In-App Chat */}
+                      {showLiveCourierMap && (
                         <div className="rounded-2xl border-2 border-[#C86D24]/35 bg-gradient-to-b from-orange-50/70 to-white p-4 space-y-3.5">
                           <div className="flex flex-wrap items-center justify-between gap-3">
                             <div className="flex items-center gap-2.5 min-w-0">
@@ -1253,7 +1474,9 @@ export function OrderTrackingView({
                               <div className="min-w-0">
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <span className="text-xs sm:text-sm font-extrabold text-[#13202C]">
-                                    تم استلام الدليفري للأوردر — تتبع مباشر الآن
+                                    {order.status === 'out_for_delivery'
+                                      ? 'المندوب استلم الأوردر وجاري إرساله إليك — تتبع مباشر'
+                                      : 'جاري إرسال المندوب للمطعم لاستلام أوردرك — تتبع مباشر'}
                                   </span>
                                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
                                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse" />
@@ -1329,6 +1552,53 @@ export function OrderTrackingView({
                             </div>
                           </div>
 
+                          {/* Prominent Dynamic ETA & Distance Banner */}
+                          <div className="rounded-xl bg-[#13202C] text-white px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div className="w-8 h-8 rounded-lg bg-emerald-500/20 text-emerald-300 flex items-center justify-center shrink-0">
+                                <Navigation className="w-4 h-4" />
+                              </div>
+                              <div className="text-xs leading-relaxed">
+                                {liveEta ? (
+                                  <span>
+                                    الدليفري على بُعد{' '}
+                                    <strong className="font-mono-nums text-amber-300 text-sm">
+                                      {liveEta.distanceKm.toFixed(1)} كم
+                                    </strong>{' '}
+                                    · قدامه تقريباً{' '}
+                                    <strong className="font-mono-nums text-emerald-300 text-sm">
+                                      {liveEta.durationMin <= 1
+                                        ? 'أقل من دقيقة'
+                                        : `${liveEta.durationMin} دقيقة`}
+                                    </strong>{' '}
+                                    ليوصل لك
+                                  </span>
+                                ) : typeof order.courierLat === 'number' &&
+                                  typeof order.customerLat !== 'number' ? (
+                                  <span>
+                                    مكان المندوب ظاهر على الخريطة الآن — اضغط{' '}
+                                    <strong className="text-amber-300">«تحديد موقعي على الخريطة»</strong>{' '}
+                                    لحساب قدامه كام دقيقة بالضبط ليوصل لك.
+                                  </span>
+                                ) : (
+                                  <span>
+                                    {order.status === 'out_for_delivery'
+                                      ? 'جاري تحديث موقع المندوب المباشر وحساب الوقت المتبقي لوصوله إليك...'
+                                      : 'المندوب في طريقه للمطعم الآن — سيظهر مكانه والوقت المتبقي لوصوله لحظياً بمجرد تحركه.'}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            {liveEta && (
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/30 text-emerald-200 text-[11px] font-bold shrink-0">
+                                <Clock className="w-3.5 h-3.5" />
+                                <span className="font-mono-nums">
+                                  {liveEta.durationMin <= 1 ? 'وصول وشيك' : `${liveEta.durationMin} د للوصول`}
+                                </span>
+                              </span>
+                            )}
+                          </div>
+
                           {/* Live Google Map showing Courier GPS + Customer Destination */}
                           <LiveVehicleTrackerMap
                             variant="delivery_courier"
@@ -1347,10 +1617,26 @@ export function OrderTrackingView({
                             destinationLabel="موقع التسليم"
                             driverName={order.assignedCourierName || 'مندوب الدليفري'}
                             vehicleLabel={order.assignedCourierPhone || 'دليفري سند'}
-                            statusLabel="تم استلام الدليفري للأوردر · في الطريق إليك"
+                            statusLabel={
+                              order.status === 'out_for_delivery'
+                                ? 'المندوب استلم الأوردر · جاري الإرسال إليك'
+                                : 'جاري إرسال المندوب للمطعم لاستلام الأوردر'
+                            }
                             updatedAtMs={order.courierLocationUpdatedAtMs ?? null}
                             heightClassName="h-[290px] sm:h-[340px]"
                             proximityAlertMeters={300}
+                            onEtaComputed={(eta) => {
+                              setEtaByOrderId((prev) => {
+                                const cur = prev[order.id];
+                                if (
+                                  cur?.distanceKm === eta?.distanceKm &&
+                                  cur?.durationMin === eta?.durationMin
+                                ) {
+                                  return prev;
+                                }
+                                return { ...prev, [order.id]: eta };
+                              });
+                            }}
                           />
 
                           {/* Real-Time Customer <-> Courier Chat Box */}

@@ -254,15 +254,15 @@ export function SupervisorPaymentAccountsBar({
         <div className="pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label className="block text-[11px] font-bold text-slate-700 mb-1">
-              عنوان إنستا باي (InstaPay Address) *
+              رقم أو عنوان إنستا باي (InstaPay) *
             </label>
             <input
               type="text"
               dir="ltr"
               value={draft.instapayHandle}
               onChange={(e) => setDraft((p) => ({ ...p, instapayHandle: e.target.value }))}
-              placeholder="name@instapay"
-              className="w-full px-3 py-2 text-xs bg-[#F8F9FA] border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500"
+              placeholder="01009918774 أو name@instapay"
+              className="w-full px-3 py-2 text-xs font-mono-nums bg-[#F8F9FA] border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500"
             />
           </div>
           <div>
@@ -279,14 +279,14 @@ export function SupervisorPaymentAccountsBar({
           </div>
           <div>
             <label className="block text-[11px] font-bold text-slate-700 mb-1">
-              رقم المحفظة الإلكترونية (فودافون / أورنج / اتصالات / WE) *
+              رقم فودافون كاش / المحفظة الإلكترونية *
             </label>
             <input
               type="text"
               dir="ltr"
               value={draft.walletNumber}
               onChange={(e) => setDraft((p) => ({ ...p, walletNumber: e.target.value }))}
-              placeholder="01012345678"
+              placeholder="01009918774"
               className="w-full px-3 py-2 text-xs font-mono-nums bg-[#F8F9FA] border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500"
             />
           </div>

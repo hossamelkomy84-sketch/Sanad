@@ -231,7 +231,8 @@ export function QrCreditPaymentView({
     [orders, resolvedLimit.totalLimit, qrPayments]
   );
 
-  const canUseCreditQr = Boolean(userUid) && (isSupervisor || (isVerifiedEmployee && companyName.length >= 2));
+  const hasCreditRole = isSupervisor || (isVerifiedEmployee && companyName.length >= 2);
+  const canUseCreditQr = Boolean(userUid) && hasCreditRole && resolvedLimit.totalLimit > 0;
 
   const parsedAmount = useMemo(() => {
     const cleaned = amountInput
@@ -257,7 +258,11 @@ export function QrCreditPaymentView({
       return;
     }
     if (!canUseCreditQr) {
-      setFormError('هذه الخدمة متاحة للموظفين الموثّقين أصحاب الحد الائتماني المعتمد.');
+      setFormError(
+        hasCreditRole && resolvedLimit.totalLimit <= 0
+          ? 'لا يوجد حد ائتماني مفعّل لحسابك حالياً — يتم منح الحد الائتماني من قِبل مالك الموقع فقط.'
+          : 'هذه الخدمة متاحة للموظفين الموثّقين أصحاب الحد الائتماني المعتمد من مالك الموقع.'
+      );
       return;
     }
     if (parsedAmount < 10) {
@@ -480,19 +485,25 @@ export function QrCreditPaymentView({
             <AlertCircle className="w-6 h-6 text-amber-600 shrink-0 mt-0.5" />
             <div>
               <h2 className="text-base font-bold text-amber-900">
-                مطلوب تفعيل وتوثيق حسابك الوظيفي أولاً
+                {hasCreditRole && resolvedLimit.totalLimit <= 0
+                  ? 'بانتظار منح الحد الائتماني من مالك الموقع'
+                  : 'مطلوب تفعيل وتوثيق حسابك الوظيفي أولاً'}
               </h2>
               <p className="text-sm text-amber-800 mt-1">
-                لإصدار أكواد الدفع عبر الحد الائتماني في المحلات المتعاقدة، يجب أن يكون حسابك مرتبطاً بجهة عمل ومعتمداً من إدارة التوثيق في سند.
+                {hasCreditRole && resolvedLimit.totalLimit <= 0
+                  ? 'الحد الائتماني متوقف حالياً لجميع المشرفين والموظفين المعتمدين لحين اعتماده وتحديد قيمته من قِبل مالك الموقع مباشرة.'
+                  : 'لإصدار أكواد الدفع عبر الحد الائتماني في المحلات المتعاقدة، يجب أن يكون حسابك مرتبطاً بجهة عمل ومعتمداً من إدارة التوثيق ويتم منحك حداً ائتمانياً من مالك الموقع.'}
               </p>
-              <button
-                type="button"
-                onClick={onGoToAuth}
-                className="mt-3 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-600 text-white text-xs font-bold hover:bg-amber-700 transition"
-              >
-                <ShieldCheck className="w-4 h-4" />
-                <span>الذهاب لحسابي وتوثيق البيانات</span>
-              </button>
+              {!(hasCreditRole && resolvedLimit.totalLimit <= 0) && (
+                <button
+                  type="button"
+                  onClick={onGoToAuth}
+                  className="mt-3 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-600 text-white text-xs font-bold hover:bg-amber-700 transition"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>الذهاب لحسابي وتوثيق البيانات</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

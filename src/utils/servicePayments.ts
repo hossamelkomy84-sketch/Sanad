@@ -108,19 +108,28 @@ export interface StorePaymentAccountsState extends StorePaymentAccounts {
   isLoading: boolean;
 }
 
+const LEGACY_PLACEHOLDER_INSTAPAY = 'sanad.store@instapay';
+const LEGACY_PLACEHOLDER_WALLET = '01000000000';
+
+function isLegacyPlaceholderInstapay(val: string | undefined): boolean {
+  const clean = (val || '').trim().toLowerCase();
+  return !clean || clean === LEGACY_PLACEHOLDER_INSTAPAY;
+}
+
+function isLegacyPlaceholderWallet(val: string | undefined): boolean {
+  const clean = (val || '').replace(/\s+/g, '');
+  return clean.length < 8 || clean === LEGACY_PLACEHOLDER_WALLET || /^0+$/.test(clean);
+}
+
 export function isStorePaymentAccountsConfigured(
   accounts: Partial<StorePaymentAccounts> | null | undefined,
-  docExists = true
+  _docExists = true
 ): boolean {
-  if (!docExists || !accounts) return false;
-  const handle = (accounts.instapayHandle || '').trim().toLowerCase();
+  if (!accounts) return false;
+  const handle = (accounts.instapayHandle || '').trim();
   const wallet = (accounts.walletNumber || '').replace(/\s+/g, '');
-  const hasRealHandle =
-    handle.length >= 3 && handle !== DEFAULT_STORE_PAYMENT_ACCOUNTS.instapayHandle.toLowerCase();
-  const hasRealWallet =
-    wallet.length >= 8 &&
-    wallet !== DEFAULT_STORE_PAYMENT_ACCOUNTS.walletNumber &&
-    !/^0+$/.test(wallet);
+  const hasRealHandle = handle.length >= 3 && !isLegacyPlaceholderInstapay(handle);
+  const hasRealWallet = wallet.length >= 8 && !isLegacyPlaceholderWallet(wallet);
   return hasRealHandle || hasRealWallet;
 }
 
@@ -128,7 +137,7 @@ type AccountsListener = (state: StorePaymentAccountsState) => void;
 
 let sharedAccountsState: StorePaymentAccountsState = {
   ...DEFAULT_STORE_PAYMENT_ACCOUNTS,
-  isConfigured: false,
+  isConfigured: isStorePaymentAccountsConfigured(DEFAULT_STORE_PAYMENT_ACCOUNTS, true),
   isLoading: true,
 };
 const accountsListeners = new Set<AccountsListener>();
@@ -148,10 +157,14 @@ function ensureSharedAccountsSubscription() {
       if (snap.exists()) {
         const data = snap.data() as Partial<StorePaymentAccounts>;
         const merged: StorePaymentAccounts = {
-          instapayHandle: data.instapayHandle || DEFAULT_STORE_PAYMENT_ACCOUNTS.instapayHandle,
+          instapayHandle: isLegacyPlaceholderInstapay(data.instapayHandle)
+            ? DEFAULT_STORE_PAYMENT_ACCOUNTS.instapayHandle
+            : (data.instapayHandle || '').trim(),
           instapayAccountName:
             data.instapayAccountName || DEFAULT_STORE_PAYMENT_ACCOUNTS.instapayAccountName,
-          walletNumber: data.walletNumber || DEFAULT_STORE_PAYMENT_ACCOUNTS.walletNumber,
+          walletNumber: isLegacyPlaceholderWallet(data.walletNumber)
+            ? DEFAULT_STORE_PAYMENT_ACCOUNTS.walletNumber
+            : (data.walletNumber || '').trim(),
           walletProviderLabel:
             data.walletProviderLabel || DEFAULT_STORE_PAYMENT_ACCOUNTS.walletProviderLabel,
           notes: data.notes ?? DEFAULT_STORE_PAYMENT_ACCOUNTS.notes,
@@ -166,7 +179,7 @@ function ensureSharedAccountsSubscription() {
       } else {
         sharedAccountsState = {
           ...DEFAULT_STORE_PAYMENT_ACCOUNTS,
-          isConfigured: false,
+          isConfigured: isStorePaymentAccountsConfigured(DEFAULT_STORE_PAYMENT_ACCOUNTS, true),
           isLoading: false,
         };
       }

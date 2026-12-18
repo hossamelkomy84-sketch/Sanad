@@ -379,7 +379,7 @@ export function ProductDetailModal({
   const effectiveWeight = weightBased ? selectedWeightKg : 1;
   const unitFinal = isUnpriced
     ? 0
-    : calculateWeightedUnitPrice(product.basePrice, paymentMethod, effectiveWeight);
+    : calculateWeightedUnitPrice(product.basePrice, paymentMethod, effectiveWeight, product.category);
   const totalFinal = unitFinal * qty;
   const monthly = calculateMonthlyAmount(totalFinal, paymentMethod);
   const maxQty = Math.max(1, product.stock);
@@ -717,7 +717,8 @@ export function ProductDetailModal({
                       const optPrice = calculateWeightedUnitPrice(
                         product.basePrice,
                         paymentMethod,
-                        opt.kg
+                        opt.kg,
+                        product.category
                       );
                       return (
                         <button
@@ -810,7 +811,8 @@ export function ProductDetailModal({
                     const optionUnitPrice = calculateWeightedUnitPrice(
                       product.basePrice,
                       method,
-                      effectiveWeight
+                      effectiveWeight,
+                      product.category
                     );
                     const optionTotal = optionUnitPrice * qty;
                     const isSelected = paymentMethod === method;
@@ -1345,7 +1347,7 @@ export function ProductDetailModal({
               <div className="grid grid-cols-3 gap-2 sm:gap-3.5">
                 {recommendedProducts.map((rec) => {
                   const recWeightBased = isWeightBasedProduct(rec);
-                  const recPrice = calculateWeightedUnitPrice(rec.basePrice, paymentMethod, 1);
+                  const recPrice = calculateWeightedUnitPrice(rec.basePrice, paymentMethod, 1, rec.category);
                   const recRating = ratingsMap[rec.id];
                   const isAdded = quickAddedId === rec.id;
                   const imgFailed = brokenSuggestionIds[rec.id];

@@ -225,29 +225,70 @@ export function SanadClinicView({
     return () => unsub();
   }, []);
 
-  // 2. Logged-in user's own submitted doctor listings
+  // 2. Logged-in user's own submitted OR owner-linked doctor listings
   useEffect(() => {
     if (!userUid) {
       setMySubmittedDoctors([]);
       return;
     }
-    const q = query(collection(db, 'clinicDoctors'), where('submittedByUid', '==', userUid));
-    const unsub = onSnapshot(
-      q,
+    let submittedList: ClinicDoctor[] = [];
+    let linkedList: ClinicDoctor[] = [];
+
+    const mergeDoctors = () => {
+      const map = new Map<string, ClinicDoctor>();
+      submittedList.forEach((d) => map.set(d.id, d));
+      linkedList.forEach((d) => map.set(d.id, d));
+      const merged = Array.from(map.values()).sort((a, b) => {
+        const ta = (a.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+        const tb = (b.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+        return tb - ta;
+      });
+      setMySubmittedDoctors(merged);
+    };
+
+    const unsubSub = onSnapshot(
+      query(collection(db, 'clinicDoctors'), where('submittedByUid', '==', userUid)),
       (snap) => {
-        const list: ClinicDoctor[] = snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as Omit<ClinicDoctor, 'id'>) }))
-          .sort((a, b) => {
-            const ta = (a.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
-            const tb = (b.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
-            return tb - ta;
-          });
-        setMySubmittedDoctors(list);
+        submittedList = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<ClinicDoctor, 'id'>),
+        }));
+        mergeDoctors();
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'clinicDoctors')
     );
-    return () => unsub();
+
+    const unsubLinked = onSnapshot(
+      query(collection(db, 'clinicDoctors'), where('linkedAccountUids', 'array-contains', userUid)),
+      (snap) => {
+        linkedList = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<ClinicDoctor, 'id'>),
+        }));
+        mergeDoctors();
+      },
+      (err) => {
+        if (err.code !== 'permission-denied') {
+          handleFirestoreError(err, OperationType.LIST, 'clinicDoctors');
+        }
+      }
+    );
+
+    return () => {
+      unsubSub();
+      unsubLinked();
+    };
   }, [userUid]);
+
+  const myDoctorIdsKey = useMemo(
+    () =>
+      mySubmittedDoctors
+        .map((d) => d.id)
+        .slice(0, 10)
+        .sort()
+        .join(','),
+    [mySubmittedDoctors]
+  );
 
   // 3. Logged-in user's own patient bookings
   useEffect(() => {
@@ -273,29 +314,64 @@ export function SanadClinicView({
     return () => unsub();
   }, [userUid]);
 
-  // 4. Incoming patient bookings for clinics owned by this doctor user
+  // 4. Incoming patient bookings for clinics owned by OR linked to this doctor user
   useEffect(() => {
     if (!userUid) {
       setIncomingClinicBookings([]);
       return;
     }
-    const q = query(collection(db, 'clinicBookings'), where('doctorOwnerUid', '==', userUid));
-    const unsub = onSnapshot(
-      q,
+    let ownerBookings: ClinicBooking[] = [];
+    let linkedDoctorBookings: ClinicBooking[] = [];
+
+    const mergeBookings = () => {
+      const map = new Map<string, ClinicBooking>();
+      ownerBookings.forEach((b) => map.set(b.id, b));
+      linkedDoctorBookings.forEach((b) => map.set(b.id, b));
+      const merged = Array.from(map.values()).sort((a, b) => {
+        const ta = (a.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+        const tb = (b.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
+        return tb - ta;
+      });
+      setIncomingClinicBookings(merged);
+    };
+
+    const unsubOwner = onSnapshot(
+      query(collection(db, 'clinicBookings'), where('doctorOwnerUid', '==', userUid)),
       (snap) => {
-        const list: ClinicBooking[] = snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as Omit<ClinicBooking, 'id'>) }))
-          .sort((a, b) => {
-            const ta = (a.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
-            const tb = (b.createdAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
-            return tb - ta;
-          });
-        setIncomingClinicBookings(list);
+        ownerBookings = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<ClinicBooking, 'id'>),
+        }));
+        mergeBookings();
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'clinicBookings')
     );
-    return () => unsub();
-  }, [userUid]);
+
+    const docIds = myDoctorIdsKey ? myDoctorIdsKey.split(',').filter(Boolean) : [];
+    const unsubByDoctorIds =
+      docIds.length > 0
+        ? onSnapshot(
+            query(collection(db, 'clinicBookings'), where('doctorId', 'in', docIds)),
+            (snap) => {
+              linkedDoctorBookings = snap.docs.map((d) => ({
+                id: d.id,
+                ...(d.data() as Omit<ClinicBooking, 'id'>),
+              }));
+              mergeBookings();
+            },
+            (err) => {
+              if (err.code !== 'permission-denied') {
+                handleFirestoreError(err, OperationType.LIST, 'clinicBookings');
+              }
+            }
+          )
+        : () => {};
+
+    return () => {
+      unsubOwner();
+      unsubByDoctorIds();
+    };
+  }, [userUid, myDoctorIdsKey]);
 
   // 5a. Live Clinic Chats where current user is the patient
   useEffect(() => {
@@ -318,26 +394,59 @@ export function SanadClinicView({
     return () => unsub();
   }, [userUid]);
 
-  // 5b. Live Clinic Chats where current user is the clinic owner doctor
+  // 5b. Live Clinic Chats where current user is the clinic owner OR linked doctor account
   useEffect(() => {
     if (!userUid) {
       setDoctorChats([]);
       return;
     }
-    const q = query(collection(db, 'clinicChats'), where('doctorOwnerUid', '==', userUid));
-    const unsub = onSnapshot(
-      q,
+    let ownerChats: ClinicChat[] = [];
+    let linkedChats: ClinicChat[] = [];
+
+    const mergeDocChats = () => {
+      const map = new Map<string, ClinicChat>();
+      ownerChats.forEach((c) => map.set(c.id, c));
+      linkedChats.forEach((c) => map.set(c.id, c));
+      setDoctorChats(Array.from(map.values()));
+    };
+
+    const unsubOwner = onSnapshot(
+      query(collection(db, 'clinicChats'), where('doctorOwnerUid', '==', userUid)),
       (snap) => {
-        const list: ClinicChat[] = snap.docs.map((d) => ({
+        ownerChats = snap.docs.map((d) => ({
           id: d.id,
           ...(d.data() as Omit<ClinicChat, 'id'>),
         }));
-        setDoctorChats(list);
+        mergeDocChats();
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'clinicChats')
     );
-    return () => unsub();
-  }, [userUid]);
+
+    const docIds = myDoctorIdsKey ? myDoctorIdsKey.split(',').filter(Boolean) : [];
+    const unsubByDoctorIds =
+      docIds.length > 0
+        ? onSnapshot(
+            query(collection(db, 'clinicChats'), where('doctorId', 'in', docIds)),
+            (snap) => {
+              linkedChats = snap.docs.map((d) => ({
+                id: d.id,
+                ...(d.data() as Omit<ClinicChat, 'id'>),
+              }));
+              mergeDocChats();
+            },
+            (err) => {
+              if (err.code !== 'permission-denied') {
+                handleFirestoreError(err, OperationType.LIST, 'clinicChats');
+              }
+            }
+          )
+        : () => {};
+
+    return () => {
+      unsubOwner();
+      unsubByDoctorIds();
+    };
+  }, [userUid, myDoctorIdsKey]);
 
   const hasApprovedOwnClinic = useMemo(
     () => mySubmittedDoctors.some((d) => d.status === 'approved') || incomingClinicBookings.length > 0,
@@ -351,8 +460,8 @@ export function SanadClinicView({
       map.set(c.id, { chat: c, viewerRole: 'patient' });
     });
     doctorChats.forEach((c) => {
-      // If user is doctor owner (and not chatting with themselves as patient), prioritize doctor role
-      if (c.doctorOwnerUid === userUid && c.patientId !== userUid) {
+      // If user is doctor owner/linked (and not chatting with themselves as patient), prioritize doctor role
+      if (c.patientId !== userUid) {
         map.set(c.id, { chat: c, viewerRole: 'doctor' });
       } else if (!map.has(c.id)) {
         map.set(c.id, { chat: c, viewerRole: 'doctor' });

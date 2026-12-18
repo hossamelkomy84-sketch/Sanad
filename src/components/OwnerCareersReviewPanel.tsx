@@ -39,11 +39,16 @@ import {
   type JobApplication,
   type JobApplicationStatus,
   type JobApplicationTrack,
+  type ServiceJobRoleId,
   type StaffShiftType,
   type SupervisorRole,
   type SupervisorScope,
 } from '../types';
 import { logAdminAction } from '../utils/adminAuditLog';
+import {
+  autoProvisionApprovedServiceJob,
+  getServiceJobAutoLinkPreview,
+} from '../utils/jobAutoProvisioning';
 import { sendSanadNotification } from '../utils/sanadNotifications';
 import { buildWhatsAppUrl } from '../utils/whatsappMessages';
 
@@ -111,6 +116,10 @@ export function OwnerCareersReviewPanel({
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
   const [lightboxImage, setLightboxImage] = useState<{ src: string; title: string } | null>(null);
+  const [autoLinkFeedback, setAutoLinkFeedback] = useState<
+    Record<string, { type: 'success' | 'warning'; text: string; needsEmail?: boolean }>
+  >({});
+  const [courierEmailDrafts, setCourierEmailDrafts] = useState<Record<string, string>>({});
 
   // One-click onboarding modal state
   const [onboardingApp, setOnboardingApp] = useState<JobApplication | null>(null);
@@ -178,41 +187,104 @@ export function OwnerCareersReviewPanel({
     });
   }, [applications, trackFilter, statusFilter, searchQuery]);
 
-  async function handleOwnerDecision(app: JobApplication, nextStatus: JobApplicationStatus) {
+  async function handleOwnerDecision(
+    app: JobApplication,
+    nextStatus: JobApplicationStatus,
+    emailOverride?: string
+  ) {
     const draft = (replyDrafts[app.id] ?? app.ownerReply ?? '').trim().slice(0, 600);
-    const defaultReply =
-      draft ||
-      (nextStatus === 'accepted'
-        ? 'تم قبول طلبك مبدئياً للانضمام إلى فريق سند! سيتم التواصل معك هاتفياً لتحديد موعد المقابلة واستكمال الإجراءات.'
-        : nextStatus === 'under_review'
-          ? 'طلبك قيد الدراسة حالياً من قِبل الإدارة وسيتم الرد عليك قريباً.'
-          : 'شكراً لتقدمك لشركة سند. نعتذر عن عدم إمكانية القبول في الوقت الحالي وسنحتفظ ببياناتك للفرص القادمة.');
 
     try {
       setSavingId(app.id);
-      await updateDoc(doc(db, 'jobApplications', app.id), {
+      setAutoLinkFeedback((prev) => {
+        const next = { ...prev };
+        delete next[app.id];
+        return next;
+      });
+
+      let linkedResult: Awaited<ReturnType<typeof autoProvisionApprovedServiceJob>> | null = null;
+      if (nextStatus === 'accepted' && app.track === 'service_field') {
+        linkedResult = await autoProvisionApprovedServiceJob({
+          app,
+          approverUid: ownerUid,
+          approverName: ownerName || 'المالك',
+          emailOverride,
+        });
+      }
+
+      const defaultReply =
+        draft ||
+        (nextStatus === 'accepted'
+          ? linkedResult?.linked
+            ? `مبروك! تم قبول طلبك وتفعيل حسابك تلقائياً في «${linkedResult.labelAr}». يمكنك الآن الدخول إلى بوابتك داخل التطبيق واستقبال الطلبات فوراً.`
+            : 'تم قبول طلبك مبدئياً للانضمام إلى فريق سند! سيتم التواصل معك هاتفياً لتحديد موعد المقابلة واستكمال الإجراءات.'
+          : nextStatus === 'under_review'
+            ? 'طلبك قيد الدراسة حالياً من قِبل الإدارة وسيتم الرد عليك قريباً.'
+            : 'شكراً لتقدمك لشركة سند. نعتذر عن عدم إمكانية القبول في الوقت الحالي وسنحتفظ ببياناتك للفرص القادمة.');
+
+      const updatePayload: Record<string, unknown> = {
         status: nextStatus,
-        ownerReply: defaultReply,
+        ownerReply: defaultReply.slice(0, 600),
         reviewedByName: (ownerName || 'المالك').slice(0, 120),
         updatedAt: serverTimestamp(),
-      });
+      };
+
+      if (linkedResult?.linked) {
+        updatePayload.autoLinkedLabel = linkedResult.labelAr.slice(0, 140);
+        updatePayload.autoLinkedCollection = linkedResult.collectionName.slice(0, 60);
+        updatePayload.autoLinkedDocId = linkedResult.docId.slice(0, 128);
+        updatePayload.autoLinkedTargetPage = linkedResult.targetPage.slice(0, 40);
+        if (linkedResult.resolvedEmail) {
+          updatePayload.onboardedEmail = linkedResult.resolvedEmail.slice(0, 160);
+        }
+        updatePayload.onboardedAt = serverTimestamp();
+      }
+
+      await updateDoc(doc(db, 'jobApplications', app.id), updatePayload);
+
+      if (linkedResult) {
+        if (linkedResult.linked) {
+          setAutoLinkFeedback((prev) => ({
+            ...prev,
+            [app.id]: {
+              type: 'success',
+              text: `تم الربط والتفعيل التلقائي بنجاح في «${linkedResult.labelAr}» وأصبح متاحاً للعمل فوراً.`,
+            },
+          }));
+        } else if (linkedResult.warning) {
+          setAutoLinkFeedback((prev) => ({
+            ...prev,
+            [app.id]: {
+              type: 'warning',
+              text: linkedResult.warning || 'تعذر إتمام الربط التلقائي.',
+              needsEmail: app.roleId === 'delivery_driver',
+            },
+          }));
+        }
+      }
 
       const statusLabel = JOB_APPLICATION_STATUS_META[nextStatus].labelAr;
       void sendSanadNotification({
         recipientUid: app.applicantUid,
         senderUid: ownerUid,
         category: 'system',
-        title: `تحديث على طلب التوظيف (${app.applicationNumber}): ${statusLabel}`,
+        title: linkedResult?.linked
+          ? `تم قبولك وتفعيل حسابك تلقائياً: ${linkedResult.labelAr}`
+          : `تحديث على طلب التوظيف (${app.applicationNumber}): ${statusLabel}`,
         body: defaultReply.slice(0, 380),
-        targetPage: 'careers',
-        targetTab: 'my_applications',
+        targetPage: linkedResult?.linked ? linkedResult.targetPage : 'careers',
+        targetTab: linkedResult?.linked ? '' : 'my_applications',
         refId: app.id,
       });
       void logAdminAction({
         category: 'careers',
-        action: `قرار توظيف (${statusLabel})`,
-        summary: `حدّث ${ownerName} حالة طلب ${app.fullName} (${app.roleLabel}) إلى "${statusLabel}"`,
-        targetId: app.id,
+        action: linkedResult?.linked
+          ? `قبول وربط تلقائي (${linkedResult.labelAr})`
+          : `قرار توظيف (${statusLabel})`,
+        summary: linkedResult?.linked
+          ? `قبل ${ownerName} طلب ${app.fullName} (${app.roleLabel}) وتم ربطه وتفعيله تلقائياً في ${linkedResult.labelAr}`
+          : `حدّث ${ownerName} حالة طلب ${app.fullName} (${app.roleLabel}) إلى "${statusLabel}"`,
+        targetId: linkedResult?.linked ? linkedResult.docId : app.id,
         targetLabel: app.fullName,
         actorUid: ownerUid,
         actorName: ownerName,
@@ -479,12 +551,28 @@ export function OwnerCareersReviewPanel({
                           {HR_SCREENING_RECOMMENDATION_META[app.hrRecommendation as HrScreeningRecommendation].labelAr}
                         </span>
                       )}
-                      {app.onboardedEmail && (
+                      {app.onboardedEmail && app.track === 'administrative' && (
                         <span className="px-2 py-0.5 rounded-md text-[11px] font-extrabold bg-indigo-50 text-indigo-800 border border-indigo-200">
                           مُفعّل بالفريق ✓ ({app.onboardedEmail})
                         </span>
                       )}
+                      {app.autoLinkedLabel && (
+                        <span className="px-2.5 py-0.5 rounded-md text-[11px] font-extrabold bg-emerald-100 text-emerald-900 border border-emerald-300">
+                          مربوط ومُفعّل تلقائياً ✓ — {app.autoLinkedLabel}
+                        </span>
+                      )}
                     </div>
+
+                    {app.track === 'service_field' && !app.autoLinkedLabel && (
+                      <div className="text-[11px] font-bold text-amber-900 bg-amber-50/90 border border-amber-200 rounded-lg px-2.5 py-1.5 mt-1">
+                        ربط تلقائي فور الموافقة ←{' '}
+                        {getServiceJobAutoLinkPreview(
+                          app.roleId as ServiceJobRoleId,
+                          app.customSpecialty,
+                          app.notes
+                        ).labelAr}
+                      </div>
+                    )}
 
                     {app.hrScreeningNote && (
                       <div className="text-[11px] text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 mt-1">
@@ -660,6 +748,52 @@ export function OwnerCareersReviewPanel({
                     className="w-full px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm text-[#13202C] focus:outline-none focus:ring-2 focus:ring-[#C86D24]"
                   />
 
+                  {autoLinkFeedback[app.id] && (
+                    <div
+                      className={`rounded-xl px-3.5 py-2.5 text-xs font-bold border space-y-2 ${
+                        autoLinkFeedback[app.id].type === 'success'
+                          ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                          : 'bg-amber-50 border-amber-300 text-amber-900'
+                      }`}
+                    >
+                      <div>{autoLinkFeedback[app.id].text}</div>
+                      {autoLinkFeedback[app.id].needsEmail && (
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <input
+                            type="email"
+                            dir="ltr"
+                            value={courierEmailDrafts[app.id] ?? ''}
+                            onChange={(e) =>
+                              setCourierEmailDrafts((prev) => ({
+                                ...prev,
+                                [app.id]: e.target.value,
+                              }))
+                            }
+                            placeholder="driver@gmail.com"
+                            className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg border border-amber-300 bg-white text-xs font-mono text-[#13202C]"
+                          />
+                          <button
+                            type="button"
+                            disabled={
+                              savingId === app.id ||
+                              !(courierEmailDrafts[app.id] || '').trim().includes('@')
+                            }
+                            onClick={() =>
+                              handleOwnerDecision(
+                                app,
+                                'accepted',
+                                (courierEmailDrafts[app.id] || '').trim()
+                              )
+                            }
+                            className="px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer"
+                          >
+                            إتمام الربط التلقائي كمندوب دليفري
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
@@ -672,7 +806,13 @@ export function OwnerCareersReviewPanel({
                       ) : (
                         <CheckCircle2 className="w-3.5 h-3.5" />
                       )}
-                      <span>قبول وإرسال الرد</span>
+                      <span>
+                        {app.track === 'service_field'
+                          ? app.autoLinkedLabel
+                            ? 'تحديث القبول وإعادة المزامنة'
+                            : 'موافقة وربط تلقائي بالتخصص'
+                          : 'قبول وإرسال الرد'}
+                      </span>
                     </button>
 
                     <button

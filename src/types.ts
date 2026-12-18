@@ -24,10 +24,10 @@ export interface StorePaymentAccounts {
 }
 
 export const DEFAULT_STORE_PAYMENT_ACCOUNTS: StorePaymentAccounts = {
-  instapayHandle: 'sanad.store@instapay',
+  instapayHandle: '01009918774',
   instapayAccountName: 'متجر سند — Sanad Store',
-  walletNumber: '01000000000',
-  walletProviderLabel: 'فودافون كاش / أورنج كاش / اتصالات كاش / WE Pay',
+  walletNumber: '01009918774',
+  walletProviderLabel: 'فودافون كاش',
   notes: 'يرجى إرفاق صورة واضحة لإيصال التحويل ورقم العملية المرجعي ليتم التأكيد الفوري من المشرف.',
 };
 
@@ -573,14 +573,135 @@ export interface FinancialEntry {
 
 export type CourierStatus = 'pending' | 'approved' | 'rejected';
 
-export type CourierVehicleType = 'motorcycle' | 'car' | 'bicycle' | 'van' | 'other';
+export type CourierVehicleType = 'motorcycle' | 'tricycle' | 'car' | 'bicycle' | 'van' | 'other';
 
 export const COURIER_VEHICLE_LABELS: Record<CourierVehicleType, string> = {
   motorcycle: 'موتوسيكل / سكوتر',
+  tricycle: 'تروسيكل',
   car: 'سيارة ملاكي',
   bicycle: 'دراجة',
   van: 'فان / ربع نقل',
   other: 'أخرى',
+};
+
+/**
+ * Ownership of the courier's vehicle determines the trip commission split:
+ * - own_vehicle: Courier owns motorcycle/vehicle => 75% courier net, 25% Sanad company commission
+ * - company_vehicle: Assigned on company tricycle/vehicle => 25% courier net, 75% Sanad company commission
+ */
+export type CourierVehicleOwnership = 'own_vehicle' | 'company_vehicle';
+
+export const COURIER_OWNERSHIP_META: Record<
+  CourierVehicleOwnership,
+  {
+    labelAr: string;
+    shortLabelAr: string;
+    courierPercent: 75 | 25;
+    companyPercent: 25 | 75;
+    badgeClass: string;
+  }
+> = {
+  own_vehicle: {
+    labelAr: 'صاحب الموتوسيكل / مركبة خاصة (75% للمندوب · 25% لسند)',
+    shortLabelAr: 'مركبة خاصة (75% لك / 25% سند)',
+    courierPercent: 75,
+    companyPercent: 25,
+    badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+  },
+  company_vehicle: {
+    labelAr: 'معيّن على تروسيكل/مركبة الشركة (25% للمندوب · 75% لسند)',
+    shortLabelAr: 'تروسيكل الشركة (25% لك / 75% سند)',
+    courierPercent: 25,
+    companyPercent: 75,
+    badgeClass: 'bg-sky-50 text-sky-900 border-sky-200',
+  },
+};
+
+export function resolveCourierOwnership(
+  ownership?: CourierVehicleOwnership
+): CourierVehicleOwnership {
+  return ownership === 'company_vehicle' ? 'company_vehicle' : 'own_vehicle';
+}
+
+export interface CourierTripSplitBreakdown {
+  ownership: CourierVehicleOwnership;
+  tripFeeEgp: number;
+  courierPercent: 75 | 25;
+  companyPercent: 25 | 75;
+  courierNetEgp: number;
+  companyCommissionEgp: number;
+}
+
+export function calculateCourierTripSplit(
+  tripFeeEgp: number,
+  ownership?: CourierVehicleOwnership
+): CourierTripSplitBreakdown {
+  const resolved = resolveCourierOwnership(ownership);
+  const meta = COURIER_OWNERSHIP_META[resolved];
+  const safeFee =
+    Number.isFinite(tripFeeEgp) && tripFeeEgp > 0 ? Math.round(tripFeeEgp * 100) / 100 : 0;
+  const courierNetEgp = Math.round(safeFee * (meta.courierPercent / 100) * 100) / 100;
+  const companyCommissionEgp = Math.round((safeFee - courierNetEgp) * 100) / 100;
+  return {
+    ownership: resolved,
+    tripFeeEgp: safeFee,
+    courierPercent: meta.courierPercent,
+    companyPercent: meta.companyPercent,
+    courierNetEgp,
+    companyCommissionEgp,
+  };
+}
+
+export type CourierPaymentBucket =
+  | 'cash'
+  | 'instapay'
+  | 'vodafone_cash'
+  | 'other_wallet'
+  | 'visa'
+  | 'deferred';
+
+export function resolveCourierPaymentBucket(
+  paymentMethod?: PaymentMethod,
+  transferChannel?: TransferChannel | ''
+): CourierPaymentBucket {
+  if (!paymentMethod || paymentMethod === 'cod') return 'cash';
+  if (paymentMethod === 'instapay_wallet') {
+    if (transferChannel === 'instapay') return 'instapay';
+    if (transferChannel === 'vodafone_cash') return 'vodafone_cash';
+    return 'other_wallet';
+  }
+  if (paymentMethod === 'visa') return 'visa';
+  return 'deferred';
+}
+
+export const COURIER_PAYMENT_BUCKET_LABELS: Record<
+  CourierPaymentBucket,
+  { labelAr: string; badgeClass: string }
+> = {
+  cash: {
+    labelAr: 'نقدي (كاش في يدك)',
+    badgeClass: 'bg-amber-50 text-[#9A4E12] border-amber-200',
+  },
+  instapay: {
+    labelAr: 'إنستا باي (InstaPay)',
+    badgeClass: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+  },
+  vodafone_cash: {
+    labelAr: 'فودافون كاش',
+    badgeClass: 'bg-rose-50 text-rose-800 border-rose-200',
+  },
+  other_wallet: {
+    labelAr: 'إنستا / محفظة إلكترونية',
+    badgeClass: 'bg-purple-50 text-purple-800 border-purple-200',
+  },
+  visa: {
+    labelAr: 'فيزا / بطاقة بنكية',
+    badgeClass: 'bg-sky-50 text-sky-800 border-sky-200',
+  },
+  deferred: {
+    labelAr: 'آجل / خصم راتب',
+    badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
+  },
 };
 
 export interface Courier {
@@ -590,11 +711,15 @@ export interface Courier {
   phone: string;
   zone: string;
   vehicleType?: CourierVehicleType;
+  /** own_vehicle = 75% courier / 25% Sanad; company_vehicle = 25% courier / 75% Sanad */
+  vehicleOwnership?: CourierVehicleOwnership;
   notes?: string;
   status?: CourierStatus;
   active: boolean;
   addedBy: string;
   submittedByUid?: string;
+  idCardFrontImageUrl?: string;
+  idCardBackImageUrl?: string;
   lastLat?: number;
   lastLng?: number;
   lastLocationAt?: unknown;
@@ -718,7 +843,15 @@ export interface Product {
 
 export type MerchantStatus = 'pending' | 'approved' | 'rejected';
 
-export type MerchantType = 'shop' | 'restaurant' | 'cafe';
+export type MerchantType = 'shop' | 'restaurant' | 'cafe' | 'pharmacy';
+
+export interface LinkedAccountEntry {
+  uid: string;
+  email: string;
+  fullName: string;
+  phone?: string;
+  linkedAtIso?: string;
+}
 
 export const DEFAULT_RESTAURANT_MENU_CATEGORIES: string[] = [
   'وجبات رئيسية',
@@ -826,6 +959,11 @@ export interface Merchant {
   catalogSubmitted: boolean;
   submittedByUid: string;
   approvedBy: string;
+  /** Multi-account owner-managed links (restaurants, pharmacies, shops) */
+  accountLinkManaged?: boolean;
+  linkedAccountUids?: string[];
+  linkedAccountEmails?: string[];
+  linkedAccounts?: LinkedAccountEntry[];
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -1008,6 +1146,14 @@ export interface Order {
   /** Optional customer delivery pin GPS shared for live ETA & route */
   customerLat?: number;
   customerLng?: number;
+  /** Dynamic restaurant preparation timer & 6-stage customer tracking */
+  restaurantPrepMinutes?: number;
+  restaurantPrepStartedAtMs?: number;
+  restaurantPrepReadyAtMs?: number;
+  restaurantPrepStatus?: RestaurantPrepStatus;
+  restaurantReadyNotified?: boolean;
+  deliveryStage?: OrderDeliveryStage;
+  pickedUpFromRestaurantAt?: unknown;
   deliveredAt?: unknown;
   codCollected?: boolean;
   courierNotifiedAt?: unknown;
@@ -1085,6 +1231,17 @@ export interface MerchantOrderItem {
   extrasBasePrice?: number;
 }
 
+export type RestaurantPrepStatus = 'awaiting_prep' | 'preparing' | 'ready_for_pickup';
+
+export type OrderDeliveryStage =
+  | 'awaiting_restaurant'
+  | 'preparing_food'
+  | 'ready_at_restaurant'
+  | 'courier_dispatched_to_restaurant'
+  | 'courier_picked_up'
+  | 'on_the_way_to_customer'
+  | 'delivered';
+
 export interface MerchantOrder {
   id: string;
   orderId: string;
@@ -1095,10 +1252,23 @@ export interface MerchantOrder {
   monthKey: string;
   items: MerchantOrderItem[];
   totalUnits: number;
+  /** Gross value of the merchant's items in the order before 5% Sanad commission */
+  grossOrderTotal?: number;
+  /** Sanad platform commission percentage (default 5%) */
+  appCommissionPercent?: number;
+  /** Sanad platform commission amount in EGP */
+  appCommissionAmount?: number;
+  /** Net amount payable to the merchant/restaurant after deducting Sanad 5% commission */
   merchantCostTotal: number;
   orderStatus: OrderStatus;
   payoutStatus: MerchantPayoutStatus;
   merchantSeen: boolean;
+  /** Live restaurant preparation countdown & readiness tracking */
+  restaurantPrepMinutes?: number;
+  restaurantPrepStartedAtMs?: number;
+  restaurantPrepReadyAtMs?: number;
+  restaurantPrepStatus?: RestaurantPrepStatus;
+  restaurantReadyNotified?: boolean;
   paidAt?: unknown;
   paidBy?: string;
   createdAt?: unknown;
@@ -1331,12 +1501,54 @@ export const GAMEYA_STATUS_META: Record<
 
 export type CarDriverStatus = 'pending' | 'approved' | 'rejected' | 'suspended';
 
+export type SanadCarVehicleType = 'taxi' | 'private';
+
+export type SanadCarRidePreference = 'taxi' | 'private' | 'any';
+
+export const SANAD_CAR_VEHICLE_TYPE_META: Record<
+  SanadCarVehicleType,
+  {
+    label: string;
+    shortLabel: string;
+    description: string;
+    badgeClass: string;
+  }
+> = {
+  taxi: {
+    label: 'تاكسي',
+    shortLabel: 'تاكسي',
+    description: 'سيارة أجرة (تاكسي مطروح)',
+    badgeClass: 'bg-amber-100 text-amber-950 border-amber-300',
+  },
+  private: {
+    label: 'ملاكي',
+    shortLabel: 'ملاكي',
+    description: 'سيارة ملاكي خاصة ومكيفة',
+    badgeClass: 'bg-sky-100 text-sky-950 border-sky-300',
+  },
+};
+
+export function resolveSanadCarVehicleType(
+  type?: SanadCarVehicleType | string | null
+): SanadCarVehicleType {
+  return type === 'taxi' ? 'taxi' : 'private';
+}
+
+export function getSanadCarRidePreferenceLabel(
+  pref?: SanadCarRidePreference | string | null
+): string {
+  if (pref === 'taxi') return 'تاكسي';
+  if (pref === 'private') return 'ملاكي';
+  return 'أي سيارة (تاكسي أو ملاكي)';
+}
+
 export interface CarDriver {
   id: string;
   ownerUid: string;
   email: string;
   driverName: string;
   driverPhone: string;
+  vehicleType?: SanadCarVehicleType;
   carBrandModel: string;
   carYear: string;
   carColor: string;
@@ -1344,6 +1556,8 @@ export interface CarDriver {
   licenseNumber: string;
   areaLabel: string;
   notes: string;
+  idCardFrontImageUrl?: string;
+  idCardBackImageUrl?: string;
   status: CarDriverStatus;
   active: boolean;
   isOnline: boolean;
@@ -1364,6 +1578,7 @@ export interface CarMapPin {
   id: string;
   driverUid: string;
   driverName: string;
+  vehicleType?: SanadCarVehicleType;
   carBrandModel: string;
   carYear: string;
   carColor: string;
@@ -1393,6 +1608,8 @@ export interface CarRide {
   customerName: string;
   customerPhone: string;
   paymentMethod?: PaymentMethod;
+  requestedVehicleType?: SanadCarRidePreference;
+  vehicleType?: SanadCarVehicleType;
   pickupLat: number;
   pickupLng: number;
   pickupLabel: string;
@@ -1405,6 +1622,16 @@ export interface CarRide {
   extraKm: number;
   extraFareEgp: number;
   totalFareEgp: number;
+  /** Sanad company commission percentage deducted from ride fare (default 10%) */
+  companyCommissionPercent?: number;
+  /** Sanad company commission amount in EGP deducted from ride fare */
+  companyCommissionEgp?: number;
+  /** Net captain earnings after deducting Sanad company commission */
+  driverNetEgp?: number;
+  /** True once Sanad company commission has been collected/settled from the captain */
+  commissionSettled?: boolean;
+  commissionSettledAt?: unknown;
+  commissionSettledByName?: string;
   notes: string;
   preferredDriverId: string;
   status: CarRideStatus;
@@ -2342,7 +2569,7 @@ export const EMPLOYEE_VERIFICATION_META: Record<
   },
 };
 
-export const DEFAULT_MONTHLY_CREDIT_LIMIT_EGP = 5000;
+export const DEFAULT_MONTHLY_CREDIT_LIMIT_EGP = 0;
 
 export function companyNameToId(companyName: string): string {
   const clean = companyName.trim().toLowerCase();
@@ -2897,6 +3124,10 @@ export interface ClinicDoctor {
   closedDates?: string[];
   vacationNote?: string;
   communityPartnerBadge?: boolean;
+  /** Multi-account owner-managed links for doctor/clinic portal */
+  linkedAccountUids?: string[];
+  linkedAccountEmails?: string[];
+  linkedAccounts?: LinkedAccountEntry[];
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -3826,6 +4057,8 @@ export interface WaterTankerDriver {
   ownerUid: string;
   driverName: string;
   phone: string;
+  email?: string;
+  address?: string;
   truckPlate: string;
   capacities: WaterTankerCapacity[];
   waterSource: WaterTankerSourceType;
@@ -3966,14 +4199,14 @@ export const WATER_TANKER_STATUS_META: Record<
     bgClass: 'bg-sky-50 border-sky-200',
   },
   driver_accepted: {
-    labelAr: 'تم قبول الطلب — العربية جاهزة للتحرك إليك',
-    labelEn: 'Accepted — Water Tanker Ready for Dispatch',
+    labelAr: 'تم قبول الطلب — جاري ملء المياه من الغراب (سيتفعّل اللوكيشن فور التحرك)',
+    labelEn: 'Accepted — Filling Water at Station (GPS Activates on Departure)',
     textClass: 'text-indigo-800',
     bgClass: 'bg-indigo-50 border-indigo-200',
   },
   on_the_way: {
-    labelAr: 'عربية المياه في الطريق إلى موقعك الآن',
-    labelEn: 'Water Tanker Is On The Way To You',
+    labelAr: 'تم ملء المياه من الغراب — العربية في الطريق إليك الآن (اللوكيشن مفعّل)',
+    labelEn: 'Water Filled — Tanker On The Way With Live GPS',
     textClass: 'text-cyan-800',
     bgClass: 'bg-cyan-50 border-cyan-200',
   },
@@ -5303,7 +5536,8 @@ export type SanadNotificationTargetPage =
   | 'owner'
   | 'track'
   | 'qr_credit_pay'
-  | 'merchant';
+  | 'merchant'
+  | 'courier';
 
 export interface SanadNotification {
   id: string;
@@ -5454,6 +5688,10 @@ export interface JobApplication {
   onboardedEmail?: string;
   onboardedRole?: SupervisorRole | '';
   onboardedAt?: unknown;
+  autoLinkedLabel?: string;
+  autoLinkedCollection?: string;
+  autoLinkedDocId?: string;
+  autoLinkedTargetPage?: SanadNotificationTargetPage | '';
   createdAt?: unknown;
   updatedAt?: unknown;
 }

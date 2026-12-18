@@ -338,7 +338,7 @@ export const WebsiteFooter = memo(function WebsiteFooter({
           </div>
           <p className="text-xs text-slate-300 leading-relaxed">
             الموقع والتطبيق الرسمي لمنصة <strong className="text-white">سند</strong> التابعة لشركة
-            سند للتوريدات والتجارة الإلكترونية (تأسست عام 2022) لتلبية احتياجات الموظفين
+            سند للتوريدات والتجارة الإلكترونية (تأسست عام 2026) لتلبية احتياجات الموظفين
             والشركات طبقاً لأحكام الشريعة الإسلامية.
           </p>
           <div className="pt-1">
@@ -525,7 +525,7 @@ export const WebsiteFooter = memo(function WebsiteFooter({
           <div className="space-y-2 text-xs text-slate-300">
             <div className="flex items-start gap-2">
               <Building2 className="w-4 h-4 text-[#F59E0B] shrink-0 mt-0.5" />
-              <span>شركة سند للتوريدات والتجارة الإلكترونية (تأسست 2022)</span>
+              <span>شركة سند للتوريدات والتجارة الإلكترونية (تأسست 2026)</span>
             </div>
             <div className="flex items-start gap-2">
               <Headphones className="w-4 h-4 text-[#F59E0B] shrink-0 mt-0.5" />

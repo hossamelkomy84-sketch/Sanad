@@ -6,7 +6,9 @@ import {
   CloudRain,
   Droplets,
   Flame,
+  Gift,
   Loader2,
+  Moon,
   PartyPopper,
   Power,
   Sparkles,
@@ -20,6 +22,11 @@ import {
   useLocalRainEffectMuted,
   useWeatherRainAlert,
 } from '../utils/weatherRainAlert';
+import {
+  FestiveCampaignTheme,
+  saveChristmasCampaignEnabled,
+  useChristmasCampaign,
+} from '../utils/christmasCampaign';
 
 const DELAY_MODAL_DISMISSED_KEY = 'sanad_delay_notice_dismissed_v2';
 
@@ -644,6 +651,7 @@ interface RainAlertToggleButtonProps {
   actorUid: string;
   actorName: string;
   actorRole: string;
+  isSiteOwner?: boolean;
 }
 
 /**
@@ -651,13 +659,16 @@ interface RainAlertToggleButtonProps {
  * 1. الأمطار (15-30 min + falling rain)
  * 2. الأعياد (30-45 min + Eid greeting + rising balloons)
  * 3. ساعات الذروة (30-45 min + peak-hours delay notice)
+ * + Owner-only festive Christmas & Gift Wheel mode (no delay)
  */
 export function RainAlertToggleButton({
   actorUid,
   actorName,
   actorRole,
+  isSiteOwner = false,
 }: RainAlertToggleButtonProps) {
   const alertState = useWeatherRainAlert();
+  const christmasState = useChristmasCampaign();
   const [menuOpen, setMenuOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -729,6 +740,33 @@ export function RainAlertToggleButton({
       showTempFeedback('تم إيقاف التنبيه والعودة للوضع الطبيعي');
     } catch {
       showTempFeedback('تعذّر إيقاف التنبيه، حاول مجدداً');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggleFestiveCampaign = async (theme: FestiveCampaignTheme) => {
+    if (saving || !isSiteOwner) return;
+    const isAlreadyActive = christmasState.enabled && christmasState.theme === theme;
+    const nextEnabled = !isAlreadyActive;
+    setSaving(true);
+    setMenuOpen(false);
+    try {
+      await saveChristmasCampaignEnabled({
+        enabled: nextEnabled,
+        theme,
+        actorUid,
+        actorName,
+      });
+      if (!nextEnabled) {
+        showTempFeedback('تم إيقاف الاحتفالية الموسمية');
+      } else if (theme === 'ramadan') {
+        showTempFeedback('تم تفعيل تأثيرات رمضان كريم وعجلة الهدايا للجميع');
+      } else {
+        showTempFeedback('تم تفعيل تأثيرات الكريسماس وعجلة الهدايا للجميع');
+      }
+    } catch {
+      showTempFeedback('تعذّر تحديث الاحتفالية الموسمية');
     } finally {
       setSaving(false);
     }
@@ -863,6 +901,80 @@ export function RainAlertToggleButton({
                 </button>
               );
             })}
+
+            {isSiteOwner && (
+              <div className="pt-1.5 mt-1.5 border-t border-slate-200 space-y-1.5">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => handleToggleFestiveCampaign('ramadan')}
+                  className={`w-full text-right p-2.5 rounded-xl border transition-all flex items-start gap-2.5 cursor-pointer ${
+                    christmasState.enabled && christmasState.theme === 'ramadan'
+                      ? 'bg-emerald-50/85 border-emerald-500'
+                      : 'bg-white border-amber-200/80 hover:border-amber-400 hover:bg-amber-50/40'
+                  }`}
+                >
+                  <div className="w-9 h-9 rounded-lg border bg-gradient-to-br from-[#0F172A] via-[#065F46] to-[#B45309] text-amber-200 border-amber-300/60 flex items-center justify-center shrink-0 mt-0.5">
+                    <Moon className="w-4.5 h-4.5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-[#13202C]">
+                        رمضان كريم وعجلة الهدايا
+                      </span>
+                      {christmasState.enabled && christmasState.theme === 'ramadan' ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-extrabold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded-md">
+                          <CheckCircle2 className="w-3 h-3" />
+                          <span>مفعّل</span>
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-bold text-amber-800">
+                          للمالك فقط
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-600 leading-snug mt-0.5">
+                      بدون تأخير — فانوس مضيء وهلال رمضان وعجلة حظ الهدايا (كل 48 ساعة)
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => handleToggleFestiveCampaign('christmas')}
+                  className={`w-full text-right p-2.5 rounded-xl border transition-all flex items-start gap-2.5 cursor-pointer ${
+                    christmasState.enabled && christmasState.theme === 'christmas'
+                      ? 'bg-rose-50/85 border-rose-400'
+                      : 'bg-white border-rose-200/80 hover:border-rose-300 hover:bg-rose-50/40'
+                  }`}
+                >
+                  <div className="w-9 h-9 rounded-lg border bg-gradient-to-br from-rose-600 to-emerald-700 text-amber-200 border-amber-300/60 flex items-center justify-center shrink-0 mt-0.5">
+                    <Gift className="w-4.5 h-4.5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-[#13202C]">
+                        الكريسماس وعجلة الهدايا
+                      </span>
+                      {christmasState.enabled && christmasState.theme === 'christmas' ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-extrabold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded-md">
+                          <CheckCircle2 className="w-3 h-3" />
+                          <span>مفعّل</span>
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-bold text-rose-700">
+                          للمالك فقط
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-600 leading-snug mt-0.5">
+                      بدون تأخير — بابا نويل وشجرة الكريسماس وعجلة حظ الهدايا (كل 48 ساعة)
+                    </p>
+                  </div>
+                </button>
+              </div>
+            )}
           </div>
 
           {alertState.enabled && (

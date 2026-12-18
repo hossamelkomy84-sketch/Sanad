@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { deleteField, doc, runTransaction, serverTimestamp, updateDoc, writeBatch } from 'firebase/firestore';
 import {
   Bell,
@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Clock,
   FileSpreadsheet,
+  Flame,
   MessageCircle,
   Package,
   Printer,
@@ -20,11 +21,12 @@ import {
   MerchantOrder,
   ORDER_STATUS_META,
 } from '../types';
-import { formatEGP } from '../utils/pricing';
+import { formatEGP, formatEGPExact } from '../utils/pricing';
 import {
   getNotificationPermissionState,
   requestMobileNotificationPermission,
 } from '../utils/mobileNotifications';
+import { sendSanadNotification } from '../utils/sanadNotifications';
 import {
   buildMerchantOrderWhatsAppMessage,
   buildMerchantStatementWhatsAppMessage,
@@ -72,6 +74,43 @@ function formatTimestampAr(ts: unknown): string {
   }
 }
 
+function resolveMerchantOrderFinancials(order: MerchantOrder): {
+  gross: number;
+  commPct: number;
+  commission: number;
+  net: number;
+} {
+  const itemsGross =
+    Math.round(
+      (order.items || []).reduce(
+        (sum, it) => sum + (Number(it.basePrice) || 0) * Math.max(1, Number(it.quantity) || 1),
+        0
+      ) * 100
+    ) / 100;
+  const commPct =
+    typeof order.appCommissionPercent === 'number' &&
+    order.appCommissionPercent >= 0 &&
+    order.appCommissionPercent <= 50
+      ? order.appCommissionPercent
+      : 5;
+
+  if (typeof order.grossOrderTotal === 'number' && order.grossOrderTotal > 0) {
+    const gross = Math.round(order.grossOrderTotal * 100) / 100;
+    const commission =
+      typeof order.appCommissionAmount === 'number' && order.appCommissionAmount >= 0
+        ? Math.round(order.appCommissionAmount * 100) / 100
+        : Math.round(gross * (commPct / 100) * 100) / 100;
+    const net = Math.round(order.merchantCostTotal * 100) / 100;
+    return { gross, commPct, commission, net };
+  }
+
+  // Legacy orders created before grossOrderTotal was persisted: derive directly from menu item prices
+  const gross = itemsGross > 0 ? itemsGross : Math.round(order.merchantCostTotal * 100) / 100;
+  const commission = Math.round(gross * (commPct / 100) * 100) / 100;
+  const net = Math.max(0, Math.round((gross - commission) * 100) / 100);
+  return { gross, commPct, commission, net };
+}
+
 interface MerchantAccountStatementPanelProps {
   merchantShopName: string;
   merchantPhone?: string;
@@ -96,6 +135,9 @@ export function MerchantAccountStatementPanel({
   const [bulkBusy, setBulkBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [notifPerm, setNotifPerm] = useState(() => getNotificationPermissionState());
+  const [prepDrafts, setPrepDrafts] = useState<Record<string, number>>({});
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const autoReadyTriggeredRef = useRef<Set<string>>(new Set());
 
   // Sorted newest first
   const sortedOrders = useMemo(() => {
@@ -105,6 +147,155 @@ export function MerchantAccountStatementPanel({
       return tb - ta;
     });
   }, [merchantOrders]);
+
+  const hasActivePreppingOrder = useMemo(
+    () =>
+      sortedOrders.some(
+        (o) =>
+          o.restaurantPrepStatus === 'preparing' &&
+          o.orderStatus !== 'cancelled' &&
+          o.orderStatus !== 'delivered'
+      ),
+    [sortedOrders]
+  );
+
+  useEffect(() => {
+    if (!hasActivePreppingOrder) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasActivePreppingOrder]);
+
+  const handleMarkOrderReadyForPickup = useCallback(
+    async (order: MerchantOrder, isAuto = false) => {
+      if (order.restaurantPrepStatus === 'ready_for_pickup' && order.restaurantReadyNotified) return;
+      if (!isAuto) setBusyId(order.id);
+      try {
+        await updateDoc(doc(db, 'merchantOrders', order.id), {
+          restaurantPrepStatus: 'ready_for_pickup',
+          restaurantReadyNotified: true,
+          merchantSeen: true,
+          updatedAt: serverTimestamp(),
+        });
+        try {
+          await updateDoc(doc(db, 'orders', order.orderId), {
+            restaurantPrepStatus: 'ready_for_pickup',
+            restaurantReadyNotified: true,
+            deliveryStage: 'ready_at_restaurant',
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Best-effort sync to parent order (e.g. if order already out_for_delivery/delivered)
+        }
+        if (operatorUid) {
+          void sendSanadNotification({
+            recipientScope: 'store_ops',
+            senderUid: operatorUid,
+            category: 'system',
+            title: `الأوردر #${order.orderNumber} خلص من مطعم ${order.merchantShopName} — يرجى ربط مندوب`,
+            body: `انتهى تحضير الأوردر في ${order.merchantShopName} وهو جاهز الآن للاستلام. يرجى إسناد مندوب دليفري فوراً لأخذ الأوردر وتوصيله للعميل.`,
+            targetPage: 'supervisor',
+            targetTab: 'orders',
+            refId: order.orderId,
+          });
+          if (order.customerId) {
+            void sendSanadNotification({
+              recipientUid: order.customerId,
+              senderUid: operatorUid,
+              category: 'system',
+              title: `تم الانتهاء من أوردرك #${order.orderNumber} في ${order.merchantShopName} ✓`,
+              body: `الأوردر خلص من المطعم وجاري إرسال مندوب الدليفري لاستلامه وتوصيله إليك.`,
+              targetPage: 'track',
+              refId: order.orderId,
+            });
+          }
+        }
+        setFeedback(
+          isAuto
+            ? `انتهى وقت التحضير للطلب ${order.orderNumber} — تم إرسال تنبيه تلقائي للمشرفين والعميل لربط المندوب ✓`
+            : `تم تأكيد جاهزية الطلب ${order.orderNumber} وإرسال إشعار فوري للمشرفين والعميل لإرسال الدليفري ✓`
+        );
+        window.setTimeout(() => setFeedback(null), 5000);
+      } catch (err) {
+        if (!isAuto) {
+          handleFirestoreError(err, OperationType.UPDATE, `merchantOrders/${order.id}`);
+        }
+      } finally {
+        if (!isAuto) setBusyId(null);
+      }
+    },
+    [operatorUid]
+  );
+
+  // Automatic transition when a restaurant's prep countdown finishes
+  useEffect(() => {
+    if (canManagePayouts || mode !== 'orders') return;
+    for (const order of sortedOrders) {
+      if (
+        order.restaurantPrepStatus === 'preparing' &&
+        typeof order.restaurantPrepReadyAtMs === 'number' &&
+        order.restaurantPrepReadyAtMs > 0 &&
+        nowMs >= order.restaurantPrepReadyAtMs &&
+        order.orderStatus !== 'cancelled' &&
+        order.orderStatus !== 'delivered' &&
+        !autoReadyTriggeredRef.current.has(order.id)
+      ) {
+        autoReadyTriggeredRef.current.add(order.id);
+        void handleMarkOrderReadyForPickup(order, true);
+      }
+    }
+  }, [sortedOrders, nowMs, canManagePayouts, mode, handleMarkOrderReadyForPickup]);
+
+  async function handleStartPrepTimer(order: MerchantOrder, minutes: number) {
+    const safeMins = Math.max(1, Math.min(180, Math.round(minutes || 15)));
+    const startedAtMs = Date.now();
+    const readyAtMs = startedAtMs + safeMins * 60_000;
+    setBusyId(order.id);
+    try {
+      await updateDoc(doc(db, 'merchantOrders', order.id), {
+        restaurantPrepMinutes: safeMins,
+        restaurantPrepStartedAtMs: startedAtMs,
+        restaurantPrepReadyAtMs: readyAtMs,
+        restaurantPrepStatus: 'preparing',
+        restaurantReadyNotified: false,
+        orderStatus: order.orderStatus === 'pending' || order.orderStatus === 'confirmed' ? 'preparing' : order.orderStatus,
+        merchantSeen: true,
+        updatedAt: serverTimestamp(),
+      });
+      try {
+        await updateDoc(doc(db, 'orders', order.orderId), {
+          status: order.orderStatus === 'pending' || order.orderStatus === 'confirmed' ? 'preparing' : order.orderStatus,
+          restaurantPrepMinutes: safeMins,
+          restaurantPrepStartedAtMs: startedAtMs,
+          restaurantPrepReadyAtMs: readyAtMs,
+          restaurantPrepStatus: 'preparing',
+          restaurantReadyNotified: false,
+          deliveryStage: 'preparing_food',
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Parent order may already be out_for_delivery; keep merchant prep update intact
+      }
+      if (operatorUid && order.customerId) {
+        void sendSanadNotification({
+          recipientUid: order.customerId,
+          senderUid: operatorUid,
+          category: 'system',
+          title: `جاري تحضير أوردرك #${order.orderNumber} في ${order.merchantShopName}`,
+          body: `بدأ ${order.merchantShopName} في تحضير طلبك — الوقت المتوقع للانتهاء ${safeMins} دقيقة، وسنخطرك فور جاهزيته وإرسال المندوب.`,
+          targetPage: 'track',
+          refId: order.orderId,
+        });
+      }
+      setFeedback(
+        `تم بدء عداد التحضير (${safeMins} دقيقة) للطلب ${order.orderNumber} — سيتم تنبيه المشرف والعميل تلقائياً عند انتهاء الوقت ✓`
+      );
+      window.setTimeout(() => setFeedback(null), 5000);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `merchantOrders/${order.id}`);
+    } finally {
+      setBusyId(null);
+    }
+  }
 
   const availableMonths = useMemo(() => {
     const set = new Set<string>([currentMonthKey]);
@@ -126,6 +317,8 @@ export function MerchantAccountStatementPanel({
 
   // Financial statement summary for selected month
   const statementStats = useMemo(() => {
+    let totalGrossSales = 0;
+    let totalCommission = 0;
     let totalDrawnCost = 0;
     let unpaidDueCost = 0;
     let paidSettledCost = 0;
@@ -140,6 +333,7 @@ export function MerchantAccountStatementPanel({
         name: string;
         unitLabel: string;
         totalQty: number;
+        grossSales: number;
         totalCost: number;
         ordersCount: number;
       }
@@ -151,22 +345,31 @@ export function MerchantAccountStatementPanel({
         continue;
       }
 
+      const fin = resolveMerchantOrderFinancials(order);
       activeOrderCount += 1;
-      totalDrawnCost += order.merchantCostTotal;
+      totalGrossSales += fin.gross;
+      totalCommission += fin.commission;
+      totalDrawnCost += fin.net;
       totalUnits += order.totalUnits;
 
       if (order.payoutStatus === 'paid') {
-        paidSettledCost += order.merchantCostTotal;
+        paidSettledCost += fin.net;
       } else {
-        unpaidDueCost += order.merchantCostTotal;
+        unpaidDueCost += fin.net;
       }
 
       for (const item of order.items) {
         const key = `${item.productId}__${item.unitLabel}`;
+        const lineGross =
+          Math.round((Number(item.basePrice) || 0) * Math.max(1, Number(item.quantity) || 1) * 100) /
+          100;
+        const lineNet =
+          Math.round(lineGross * (1 - fin.commPct / 100) * 100) / 100;
         const existing = productSummaryMap.get(key);
         if (existing) {
           existing.totalQty += item.quantity;
-          existing.totalCost = Math.round((existing.totalCost + item.lineCostTotal) * 100) / 100;
+          existing.grossSales = Math.round((existing.grossSales + lineGross) * 100) / 100;
+          existing.totalCost = Math.round((existing.totalCost + lineNet) * 100) / 100;
           existing.ordersCount += 1;
         } else {
           productSummaryMap.set(key, {
@@ -174,7 +377,8 @@ export function MerchantAccountStatementPanel({
             name: item.name,
             unitLabel: item.unitLabel,
             totalQty: item.quantity,
-            totalCost: item.lineCostTotal,
+            grossSales: lineGross,
+            totalCost: lineNet,
             ordersCount: 1,
           });
         }
@@ -182,10 +386,12 @@ export function MerchantAccountStatementPanel({
     }
 
     const productBreakdown = Array.from(productSummaryMap.values()).sort(
-      (a, b) => b.totalCost - a.totalCost
+      (a, b) => b.grossSales - a.grossSales
     );
 
     return {
+      totalGrossSales: Math.round(totalGrossSales * 100) / 100,
+      totalCommission: Math.round(totalCommission * 100) / 100,
       totalDrawnCost: Math.round(totalDrawnCost * 100) / 100,
       unpaidDueCost: Math.round(unpaidDueCost * 100) / 100,
       paidSettledCost: Math.round(paidSettledCost * 100) / 100,
@@ -303,8 +509,9 @@ export function MerchantAccountStatementPanel({
 
     const batchTargets = unpaidInMonth.slice(0, 40);
     const settledAmount =
-      Math.round(batchTargets.reduce((acc, o) => acc + (Number(o.merchantCostTotal) || 0), 0) * 100) /
-      100;
+      Math.round(
+        batchTargets.reduce((acc, o) => acc + resolveMerchantOrderFinancials(o).net, 0) * 100
+      ) / 100;
     const remainingCount = unpaidInMonth.length - batchTargets.length;
 
     setBulkBusy(true);
@@ -457,56 +664,207 @@ export function MerchantAccountStatementPanel({
                       </div>
                     </div>
 
-                    <div className="text-left bg-[#F8F9FA] border border-slate-200 rounded-xl px-3.5 py-2 shrink-0">
-                      <div className="text-[10px] font-semibold text-slate-500">
-                        {isCancelled ? 'قيمة الطلب الملغي' : 'التكلفة المستحقة لك'}
-                      </div>
-                      <div
-                        className={`font-mono-nums text-base font-extrabold ${
-                          isCancelled
-                            ? 'text-slate-400 line-through'
-                            : order.payoutStatus === 'paid'
-                              ? 'text-emerald-700'
-                              : 'text-[#C86D24]'
-                        }`}
-                      >
-                        {formatEGP(order.merchantCostTotal)}
-                      </div>
-                    </div>
+                    {(() => {
+                      const fin = resolveMerchantOrderFinancials(order);
+                      return (
+                        <div className="text-left bg-[#F8F9FA] border border-slate-200 rounded-xl px-3.5 py-2 shrink-0 space-y-0.5 min-w-[195px]">
+                          <div className="flex items-center justify-between gap-3 text-[10px] text-slate-500">
+                            <span>إجمالي الأصناف (سعر المنيو)</span>
+                            <span className="font-mono-nums font-bold text-[#13202C]">
+                              {formatEGPExact(fin.gross)}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-3 text-[10px] text-rose-700">
+                            <span>عمولة سند ({fin.commPct}%)</span>
+                            <span className="font-mono-nums font-bold">
+                              - {formatEGPExact(fin.commission)}
+                            </span>
+                          </div>
+                          <div className="pt-1 border-t border-slate-200 flex items-center justify-between gap-3">
+                            <span className="text-[10px] font-bold text-slate-600">
+                              {isCancelled ? 'قيمة الطلب الملغي' : `صافي المستحق لك (${100 - fin.commPct}%)`}
+                            </span>
+                            <span
+                              className={`font-mono-nums text-base font-extrabold ${
+                                isCancelled
+                                  ? 'text-slate-400 line-through'
+                                  : order.payoutStatus === 'paid'
+                                    ? 'text-emerald-700'
+                                    : 'text-[#C86D24]'
+                              }`}
+                            >
+                              {formatEGPExact(fin.net)}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
+
+                  {/* Dynamic Restaurant Prep Time Countdown & Auto-Ready Alert Strip */}
+                  {!canManagePayouts &&
+                    !isCancelled &&
+                    order.orderStatus !== 'delivered' &&
+                    order.orderStatus !== 'out_for_delivery' && (() => {
+                      const prepStatus = order.restaurantPrepStatus || 'awaiting_prep';
+                      const draftMins = prepDrafts[order.id] ?? order.restaurantPrepMinutes ?? 15;
+                      const remainingSec =
+                        prepStatus === 'preparing' && typeof order.restaurantPrepReadyAtMs === 'number'
+                          ? Math.max(0, Math.ceil((order.restaurantPrepReadyAtMs - nowMs) / 1000))
+                          : 0;
+                      const remMin = Math.floor(remainingSec / 60);
+                      const remSec = remainingSec % 60;
+                      const totalSec = Math.max(60, (order.restaurantPrepMinutes || 15) * 60);
+                      const progressPct =
+                        prepStatus === 'ready_for_pickup'
+                          ? 100
+                          : prepStatus === 'preparing'
+                            ? Math.min(100, Math.max(4, Math.round(((totalSec - remainingSec) / totalSec) * 100)))
+                            : 0;
+
+                      if (prepStatus === 'ready_for_pickup') {
+                        return (
+                          <div className="rounded-xl bg-emerald-50 border border-emerald-300 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <div className="flex items-center gap-2 font-extrabold text-emerald-900">
+                              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                              <span>
+                                تم الانتهاء من الأوردر بالمطعم ✓ — تم إشعار المشرفين لإرسال الدليفري فوراً
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      if (prepStatus === 'preparing') {
+                        return (
+                          <div className="rounded-xl bg-amber-50/90 border border-amber-300 p-3.5 space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 text-xs font-extrabold text-[#9A4E12]">
+                                <Flame className="w-4 h-4 text-[#C86D24] animate-pulse shrink-0" />
+                                <span>
+                                  جاري تحضير الطعام ({order.restaurantPrepMinutes || 15} دقيقة) · سيتحول تلقائياً لجاهز ويُنبه المشرف عند انتهاء العداد
+                                </span>
+                              </div>
+                              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#13202C] text-[#FCD34D] font-mono-nums text-sm font-extrabold">
+                                <Clock className="w-3.5 h-3.5" />
+                                <span dir="ltr">
+                                  {String(remMin).padStart(2, '0')}:{String(remSec).padStart(2, '0')}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="h-2 rounded-full bg-amber-200/80 overflow-hidden">
+                              <div
+                                className="h-full bg-[#C86D24] rounded-full transition-all duration-500"
+                                style={{ width: `${progressPct}%` }}
+                              />
+                            </div>
+                            <div className="flex justify-end">
+                              <button
+                                type="button"
+                                disabled={busyId === order.id}
+                                onClick={() => void handleMarkOrderReadyForPickup(order, false)}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition-colors cursor-pointer disabled:opacity-50"
+                              >
+                                <CheckCircle2 className="w-4 h-4" />
+                                <span>الأوردر خلص وجاهز للاستلام الآن ✓</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div className="rounded-xl bg-[#F8F9FA] border border-[#C86D24]/35 p-3.5 space-y-2.5">
+                          <div className="flex items-center gap-2 text-xs font-extrabold text-[#13202C]">
+                            <Clock className="w-4 h-4 text-[#C86D24] shrink-0" />
+                            <span>حدد وقت تجهيز الأوردر ليبدأ الإشعار الديناميكي للعميل والمشرف:</span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {[10, 15, 20, 30, 45].map((m) => (
+                              <button
+                                key={m}
+                                type="button"
+                                onClick={() =>
+                                  setPrepDrafts((prev) => ({ ...prev, [order.id]: m }))
+                                }
+                                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                                  draftMins === m
+                                    ? 'bg-[#13202C] text-white border-[#13202C]'
+                                    : 'bg-white text-slate-700 border-slate-200 hover:border-[#C86D24]'
+                                }`}
+                              >
+                                {m} دقيقة
+                              </button>
+                            ))}
+                            <div className="inline-flex items-center gap-1 bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs">
+                              <input
+                                type="number"
+                                min={1}
+                                max={180}
+                                value={draftMins}
+                                onChange={(e) =>
+                                  setPrepDrafts((prev) => ({
+                                    ...prev,
+                                    [order.id]: Math.max(1, Math.min(180, Number(e.target.value) || 10)),
+                                  }))
+                                }
+                                aria-label="وقت التحضير بالدقائق"
+                                className="w-12 text-center font-mono-nums font-bold text-[#13202C] focus:outline-none"
+                              />
+                              <span className="text-[11px] text-slate-500">د</span>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={busyId === order.id}
+                              onClick={() => void handleStartPrepTimer(order, draftMins)}
+                              className="mr-auto inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#C86D24] hover:bg-[#AE5D1D] text-white text-xs font-extrabold transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              <Flame className="w-3.5 h-3.5" />
+                              <span>بدء التحضير ({draftMins} دقيقة)</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                   {/* Merchant's specific items pulled in this order */}
                   <div className="space-y-1.5">
-                    {order.items.map((item, idx) => (
-                      <div
-                        key={`${order.id}-${item.productId}-${idx}`}
-                        className="flex items-center justify-between gap-2 text-xs bg-[#F8F9FA]/80 border border-slate-100 rounded-lg px-3 py-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-semibold text-[#13202C] truncate">
-                            {item.name}{' '}
-                            <span className="text-slate-500 font-normal">({item.unitLabel})</span>
-                          </div>
-                          {(item.selectedSizeLabel || (item.selectedAddons && item.selectedAddons.length > 0)) && (
-                            <div className="text-[11px] text-slate-500 mt-0.5">
-                              {item.selectedSizeLabel ? `الحجم: ${item.selectedSizeLabel}` : ''}
-                              {item.selectedSizeLabel && item.selectedAddons?.length ? ' · ' : ''}
-                              {item.selectedAddons?.length
-                                ? `إضافات: ${item.selectedAddons.join('، ')}`
-                                : ''}
+                    {order.items.map((item, idx) => {
+                      const lineMenuTotal =
+                        Math.round(
+                          (Number(item.basePrice) || 0) * Math.max(1, Number(item.quantity) || 1) * 100
+                        ) / 100;
+                      return (
+                        <div
+                          key={`${order.id}-${item.productId}-${idx}`}
+                          className="flex items-center justify-between gap-2 text-xs bg-[#F8F9FA]/80 border border-slate-100 rounded-lg px-3 py-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold text-[#13202C] truncate">
+                              {item.name}{' '}
+                              <span className="text-slate-500 font-normal">({item.unitLabel})</span>
                             </div>
-                          )}
+                            {(item.selectedSizeLabel || (item.selectedAddons && item.selectedAddons.length > 0)) && (
+                              <div className="text-[11px] text-slate-500 mt-0.5">
+                                {item.selectedSizeLabel ? `الحجم: ${item.selectedSizeLabel}` : ''}
+                                {item.selectedSizeLabel && item.selectedAddons?.length ? ' · ' : ''}
+                                {item.selectedAddons?.length
+                                  ? `إضافات: ${item.selectedAddons.join('، ')}`
+                                  : ''}
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-3 shrink-0 font-mono-nums">
+                            <span className="text-slate-600">
+                              {item.quantity} × {formatEGPExact(item.basePrice)}
+                            </span>
+                            <span className="font-bold text-[#13202C] min-w-[68px] text-left">
+                              {formatEGPExact(lineMenuTotal)}
+                            </span>
+                          </div>
                         </div>
-                        <div className="flex items-center gap-3 shrink-0 font-mono-nums">
-                          <span className="text-slate-600">
-                            {item.quantity} × {formatEGP(item.basePrice)}
-                          </span>
-                          <span className="font-bold text-[#13202C] min-w-[68px] text-left">
-                            {formatEGP(item.lineCostTotal)}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
 
                   {/* Action row */}
@@ -670,22 +1028,25 @@ export function MerchantAccountStatementPanel({
             <Wallet className="w-4 h-4 text-[#F59E0B]" />
           </div>
           <div className="font-mono-nums text-2xl font-extrabold text-[#F59E0B]">
-            {formatEGP(statementStats.unpaidDueCost)}
+            {formatEGPExact(statementStats.unpaidDueCost)}
           </div>
           <div className="text-[11px] text-slate-300">
-            مستحقات غير مسوّاة عن {formatMonthKeyArabic(selectedMonth)}
+            صافي المستحق (بعد خصم 5% عمولة سند) عن {formatMonthKeyArabic(selectedMonth)}
           </div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-1.5">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>إجمالي المسحوب خلال الفترة</span>
+            <span>إجمالي المبيعات (سعر المنيو)</span>
             <Receipt className="w-4 h-4 text-[#C86D24]" />
           </div>
           <div className="font-mono-nums text-2xl font-extrabold text-[#13202C]">
-            {formatEGP(statementStats.totalDrawnCost)}
+            {formatEGPExact(statementStats.totalGrossSales)}
           </div>
-          <div className="text-[11px] text-slate-500">بعد استبعاد الطلبات الملغاة</div>
+          <div className="text-[11px] text-rose-700 font-semibold font-mono-nums">
+            عمولة سند (5%): - {formatEGPExact(statementStats.totalCommission)} · الصافي:{' '}
+            {formatEGPExact(statementStats.totalDrawnCost)}
+          </div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-1.5">
@@ -694,7 +1055,7 @@ export function MerchantAccountStatementPanel({
             <CheckCircle2 className="w-4 h-4 text-emerald-600" />
           </div>
           <div className="font-mono-nums text-2xl font-extrabold text-emerald-700">
-            {formatEGP(statementStats.paidSettledCost)}
+            {formatEGPExact(statementStats.paidSettledCost)}
           </div>
           <div className="text-[11px] text-slate-500">تم استلامه أو تسويته</div>
         </div>
@@ -741,7 +1102,8 @@ export function MerchantAccountStatementPanel({
                   <th className="py-2.5 px-3">الوحدة</th>
                   <th className="py-2.5 px-3">عدد الطلبات</th>
                   <th className="py-2.5 px-3">الكمية المسحوبة</th>
-                  <th className="py-2.5 px-4 text-left">إجمالي التكلفة المستحقة</th>
+                  <th className="py-2.5 px-3 text-left">إجمالي سعر المنيو</th>
+                  <th className="py-2.5 px-4 text-left">صافي المستحق (95%)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
@@ -753,8 +1115,11 @@ export function MerchantAccountStatementPanel({
                     <td className="py-3 px-3 font-mono-nums font-bold text-[#13202C]">
                       {row.totalQty}
                     </td>
+                    <td className="py-3 px-3 text-left font-mono-nums font-semibold text-[#13202C]">
+                      {formatEGPExact(row.grossSales)}
+                    </td>
                     <td className="py-3 px-4 text-left font-mono-nums font-extrabold text-[#C86D24]">
-                      {formatEGP(row.totalCost)}
+                      {formatEGPExact(row.totalCost)}
                     </td>
                   </tr>
                 ))}
@@ -762,11 +1127,14 @@ export function MerchantAccountStatementPanel({
               <tfoot>
                 <tr className="border-t-2 border-slate-200 bg-[#F8F9FA] text-xs font-extrabold text-[#13202C]">
                   <td colSpan={3} className="py-3 px-4">
-                    الإجمالي الكلي للفترة
+                    الإجمالي الكلي للفترة (عمولة سند 5%: - {formatEGPExact(statementStats.totalCommission)})
                   </td>
                   <td className="py-3 px-3 font-mono-nums">{statementStats.totalUnits}</td>
+                  <td className="py-3 px-3 text-left font-mono-nums text-[#13202C]">
+                    {formatEGPExact(statementStats.totalGrossSales)}
+                  </td>
                   <td className="py-3 px-4 text-left font-mono-nums text-sm text-[#C86D24]">
-                    {formatEGP(statementStats.totalDrawnCost)}
+                    {formatEGPExact(statementStats.totalDrawnCost)}
                   </td>
                 </tr>
               </tfoot>
@@ -877,18 +1245,28 @@ export function MerchantAccountStatementPanel({
                           </span>
                         )}
                       </td>
-                      <td className="py-3 px-4 text-left font-mono-nums font-extrabold">
-                        <span
-                          className={
-                            isCancelled
-                              ? 'text-slate-400 line-through'
-                              : order.payoutStatus === 'paid'
-                                ? 'text-emerald-700'
-                                : 'text-[#C86D24]'
-                          }
-                        >
-                          {formatEGP(order.merchantCostTotal)}
-                        </span>
+                      <td className="py-3 px-4 text-left font-mono-nums">
+                        {(() => {
+                          const fin = resolveMerchantOrderFinancials(order);
+                          return (
+                            <div className="space-y-0.5">
+                              <div className="text-[10px] text-slate-500">
+                                المنيو: {formatEGPExact(fin.gross)} · -5%: {formatEGPExact(fin.commission)}
+                              </div>
+                              <div
+                                className={`font-extrabold ${
+                                  isCancelled
+                                    ? 'text-slate-400 line-through'
+                                    : order.payoutStatus === 'paid'
+                                      ? 'text-emerald-700'
+                                      : 'text-[#C86D24]'
+                                }`}
+                              >
+                                {formatEGPExact(fin.net)}
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </td>
                     </tr>
                   );

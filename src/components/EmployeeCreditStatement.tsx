@@ -321,8 +321,8 @@ export function EmployeeCreditStatement({
           <div className="p-3.5 rounded-xl bg-[#F8F9FA] border border-slate-200/80">
             <div className="text-[11px] text-slate-500">
               {resolvedLimit.source === 'employee'
-                ? 'حدك الائتماني المخصص'
-                : 'الحد الائتماني للشركة'}
+                ? 'حدك الائتماني المعتمد من المالك'
+                : 'بانتظار منح الحد من المالك'}
             </div>
             <div className="font-mono-nums text-base font-bold text-[#13202C] tabular-nums mt-1">
               {formatEGP(statement.totalLimit)}
