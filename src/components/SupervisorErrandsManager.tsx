@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Award,
   BellRing,
   Bike,
@@ -33,6 +34,7 @@ import {
 } from '../types';
 import { formatEGP } from '../utils/pricing';
 import { buildWhatsAppUrl } from '../utils/whatsappMessages';
+import { isPostAcceptCancelNote } from '../utils/courierReliability';
 import {
   DeliveryCourierApplicationsPanel,
   DeliveryCourierHrAdjustmentsPanel,
@@ -223,7 +225,9 @@ export function SupervisorErrandsManager({
     const noteText =
       noteDraftMap[errand.id] !== undefined
         ? noteDraftMap[errand.id].trim()
-        : errand.supervisorNote;
+        : isPostAcceptCancelNote(errand.supervisorNote)
+          ? ''
+          : errand.supervisorNote;
 
     setBusyId(errand.id);
     try {
@@ -511,6 +515,55 @@ export function SupervisorErrandsManager({
 
       {subTab === 'errands' && (
         <>
+      {/* Urgent Alert: Errands Cancelled by Courier After Acceptance */}
+      {(() => {
+        const cancelledByCourier = errands.filter(
+          (e) => e.status === 'pending_review' && isPostAcceptCancelNote(e.supervisorNote)
+        );
+        if (cancelledByCourier.length === 0) return null;
+        return (
+          <div
+            role="alert"
+            className="rounded-2xl border-2 border-rose-400 bg-gradient-to-l from-rose-50 via-amber-50 to-white p-4 space-y-2.5 shadow-sm"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-5 h-5 text-rose-600 animate-bounce shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-extrabold text-sm text-rose-950">
+                    تنبيه عاجل: الدليفري ألغى {cancelledByCourier.length} مشوار «سند وصلي» بعد الموافقة!
+                  </div>
+                  <p className="text-xs text-rose-800 mt-0.5">
+                    يرجى اختيار مندوب دليفري آخر وإسناد المشوار فوراً — تم تسجيل الإلغاء في تقييم المندوب الشهري.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setStatusFilter('pending_review')}
+                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer"
+              >
+                عرض المشاوير المطلوب إعادة إسنادها ({cancelledByCourier.length})
+              </button>
+            </div>
+            <div className="space-y-1.5">
+              {cancelledByCourier.map((e) => (
+                <div
+                  key={`c-err-${e.id}`}
+                  className="bg-white border border-rose-200 rounded-xl px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div>
+                    <strong className="font-mono-nums text-rose-700">#{e.errandNumber}</strong>{' '}
+                    · {e.customerName} ← {e.recipientName}
+                  </div>
+                  <span className="text-[11px] font-bold text-rose-800">{e.supervisorNote}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <div className="bg-white border border-slate-200 rounded-xl p-3.5">

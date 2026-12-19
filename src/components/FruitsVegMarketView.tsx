@@ -13,6 +13,7 @@ import {
   Tag,
   X,
 } from 'lucide-react';
+import { QuickEditProductButton } from '../context/QuickProductEditContext';
 import {
   isWeightBasedProduct,
   PaymentMethod,
@@ -151,22 +152,29 @@ const SanadWhiteProduceCard = memo(function SanadWhiteProduceCard({
             ) : null}
           </div>
 
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleWishlist(product);
-            }}
-            aria-pressed={isWishlisted}
-            aria-label={isWishlisted ? `إزالة ${product.name} من المفضلة` : `إضافة ${product.name} إلى المفضلة`}
-            className={`pointer-events-auto w-7 h-7 sm:w-8 sm:h-8 rounded-full border flex items-center justify-center transition-all duration-150 active:scale-90 cursor-pointer ${
-              isWishlisted
-                ? 'bg-rose-50 border-rose-200 text-rose-600'
-                : 'bg-white border-slate-200 text-slate-500 hover:text-rose-600 hover:border-rose-200'
-            }`}
-          >
-            <Heart className={`w-3.5 h-3.5 ${isWishlisted ? 'fill-rose-600 text-rose-600' : ''}`} />
-          </button>
+          <div className="flex items-center gap-1 pointer-events-auto">
+            <QuickEditProductButton
+              product={product}
+              compact
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-[#13202C]/92 hover:bg-[#C86D24] text-amber-300 hover:text-white border border-amber-400/60 shadow-md flex items-center justify-center transition-all active:scale-90 cursor-pointer"
+            />
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleWishlist(product);
+              }}
+              aria-pressed={isWishlisted}
+              aria-label={isWishlisted ? `إزالة ${product.name} من المفضلة` : `إضافة ${product.name} إلى المفضلة`}
+              className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full border flex items-center justify-center transition-all duration-150 active:scale-90 cursor-pointer ${
+                isWishlisted
+                  ? 'bg-rose-50 border-rose-200 text-rose-600'
+                  : 'bg-white border-slate-200 text-slate-500 hover:text-rose-600 hover:border-rose-200'
+              }`}
+            >
+              <Heart className={`w-3.5 h-3.5 ${isWishlisted ? 'fill-rose-600 text-rose-600' : ''}`} />
+            </button>
+          </div>
         </div>
 
         <button

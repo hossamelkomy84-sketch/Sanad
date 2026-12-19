@@ -40,6 +40,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { isTopRatedCourier } from '../utils/excellenceBadge';
 import { StaffTrainingGuideButton } from './StaffTrainingGuideModal';
 import {
   calculateCourierTripSplit,
@@ -82,6 +83,14 @@ import { OrderCourierChatPanel } from './OrderCourierChatPanel';
 import { haversineDistanceKm } from '../utils/matrouhGeo';
 import { NationalIdPhotoUploader } from './NationalIdPhotoUploader';
 import { sendSanadNotification } from '../utils/sanadNotifications';
+import {
+  applyCourierCancellationPenalty,
+  buildCourierCancelIncrementPayload,
+  COURIER_PICKUP_DELAY_MINUTES,
+  COURIER_PICKUP_DELAY_MS,
+  extractTimestampMs,
+  POST_ACCEPT_CANCEL_PREFIX,
+} from '../utils/courierReliability';
 
 interface CourierPortalViewProps {
   userUid: string | null;
@@ -464,7 +473,10 @@ export function CourierPortalView({
     }
   }
 
-  async function handleDeclineErrand(errand: ErrandDelivery) {
+  const [confirmCancelErrandId, setConfirmCancelErrandId] = useState<string | null>(null);
+  const [cancelErrandReason, setCancelErrandReason] = useState('');
+
+  async function handleDeclineErrand(errand: ErrandDelivery, customReason?: string) {
     if (busyErrandRef.current) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setErrorMsg('لا يوجد اتصال بالإنترنت حالياً. يرجى التحقق من الشبكة والمحاولة مرة أخرى.');
@@ -474,7 +486,17 @@ export function CourierPortalView({
     setBusyErrandId(errand.id);
     setFeedback(null);
     setErrorMsg(null);
+    const wasAccepted = errand.status === 'courier_accepted';
+    const cleanReason = (customReason ?? '').trim().slice(0, 140);
     try {
+      const noteText = wasAccepted
+        ? `${POST_ACCEPT_CANCEL_PREFIX}المندوب ${activeCourier?.name || 'مندوب'}${
+            cleanReason ? ` (السبب: ${cleanReason})` : ''
+          } — يرجى إسناد المشوار لدليفري آخر فوراً`
+        : `اعتذر المندوب (${activeCourier?.name || 'مندوب'})${
+            cleanReason ? ` (${cleanReason})` : ''
+          } — يرجى تعيين مندوب آخر`;
+
       await updateDoc(doc(db, 'errandDeliveries', errand.id), {
         status: 'pending_review',
         assignedCourierId: '',
@@ -482,10 +504,47 @@ export function CourierPortalView({
         assignedCourierPhone: '',
         supervisorSeen: false,
         courierSeen: false,
-        supervisorNote: `اعتذر المندوب (${activeCourier?.name || 'مندوب'}) — يرجى تعيين مندوب آخر`,
+        supervisorNote: noteText.slice(0, 400),
         updatedAt: serverTimestamp(),
       });
-      setFeedback(`تم إرجاع الطلب ${errand.errandNumber} للإشراف لاختيار مندوب آخر.`);
+
+      if (wasAccepted && myCourier?.active && myCourier.id === activeCourier?.id) {
+        try {
+          await updateDoc(
+            doc(db, 'couriers', myCourier.id),
+            buildCourierCancelIncrementPayload(myCourier)
+          );
+        } catch (penaltyErr) {
+          console.warn('Could not increment courier cancellation counter:', penaltyErr);
+        }
+      }
+
+      if (userUid) {
+        void sendSanadNotification({
+          recipientScope: 'all_supervisors',
+          senderUid: userUid,
+          category: 'system',
+          title: wasAccepted
+            ? `تنبيه عاجل: المندوب ${activeCourier?.name || ''} ألغى مشوار وصلي #${errand.errandNumber}`
+            : `اعتذار مندوب عن مشوار وصلي #${errand.errandNumber}`,
+          body: wasAccepted
+            ? `ألغى المندوب الموافقة بعد القبول${
+                cleanReason ? ` (${cleanReason})` : ''
+              } — تم خصم التقييم تدريجياً وإعادة المشوار للمشرف لإسناده لدليفري آخر فوراً.`
+            : `اعتذر المندوب عن المشوار وأعاده للإشراف لتعيين مندوب آخر.`,
+          targetPage: 'supervisor',
+          targetTab: 'errands',
+          refId: errand.id,
+        });
+      }
+
+      setConfirmCancelErrandId(null);
+      setCancelErrandReason('');
+      setFeedback(
+        wasAccepted
+          ? `تم إلغاء موافقتك على المشوار ${errand.errandNumber} وإشعار المشرف فوراً لإسناده لدليفري آخر (تم تسجيل الإلغاء في تقييم الشهر).`
+          : `تم إرجاع الطلب ${errand.errandNumber} للإشراف لاختيار مندوب آخر.`
+      );
     } catch (err) {
       console.error('Failed to decline errand:', err);
       setErrorMsg(formatCourierActionError(err, 'تعذر إرجاع الطلب حالياً. يرجى المحاولة مرة أخرى.'));
@@ -594,13 +653,11 @@ export function CourierPortalView({
     const rated = orders.filter(
       (o) => typeof o.courierRating === 'number' && o.courierRating >= 1 && o.courierRating <= 5
     );
-    if (rated.length === 0) return { avg: 0, count: 0 };
-    const total = rated.reduce((sum, o) => sum + (o.courierRating ?? 0), 0);
-    return {
-      avg: Math.round((total / rated.length) * 10) / 10,
-      count: rated.length,
-    };
-  }, [orders]);
+    const rawCount = rated.length;
+    const rawAvg =
+      rawCount > 0 ? rated.reduce((sum, o) => sum + (o.courierRating ?? 0), 0) / rawCount : 0;
+    return applyCourierCancellationPenalty(rawAvg, rawCount, activeCourier);
+  }, [orders, activeCourier]);
 
   const visibleOrders = useMemo(() => {
     if (deliveryFilter === 'active') return activeDeliveries;
@@ -825,6 +882,10 @@ export function CourierPortalView({
   }
 
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [confirmReleaseOrderId, setConfirmReleaseOrderId] = useState<string | null>(null);
+  const [releaseOrderReason, setReleaseOrderReason] = useState('');
+  const [snoozedPickupAlerts, setSnoozedPickupAlerts] = useState<Record<string, number>>({});
+  const notifiedDelayKeysRef = useRef<Set<string>>(new Set());
 
   const hasUnreadAssignedOrders = useMemo(
     () =>
@@ -834,11 +895,183 @@ export function CourierPortalView({
     [orders]
   );
 
+  const hasPendingPickupWork = useMemo(
+    () =>
+      orders.some(
+        (o) =>
+          (o.status === 'pending' || o.status === 'confirmed' || o.status === 'preparing') &&
+          !o.pickedUpFromRestaurantAt
+      ) || errandDeliveries.some((e) => e.status === 'courier_accepted'),
+    [orders, errandDeliveries]
+  );
+
   useEffect(() => {
-    if (!hasUnreadAssignedOrders) return;
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    if (!hasUnreadAssignedOrders && !hasPendingPickupWork) return;
+    const intervalMs = hasUnreadAssignedOrders ? 1000 : 15000;
+    const id = window.setInterval(() => setNowMs(Date.now()), intervalMs);
     return () => window.clearInterval(id);
-  }, [hasUnreadAssignedOrders]);
+  }, [hasUnreadAssignedOrders, hasPendingPickupWork]);
+
+  // 15-minute pickup delay alerts (orders not yet picked up from restaurant/shop + accepted errands not yet in transit)
+  const overduePickupOrders = useMemo(() => {
+    if (!activeCourier) return [];
+    return orders
+      .filter((o) => {
+        if (o.assignedCourierId !== activeCourier.id) return false;
+        if (o.status !== 'pending' && o.status !== 'confirmed' && o.status !== 'preparing') {
+          return false;
+        }
+        if (o.pickedUpFromRestaurantAt) return false;
+        const snoozeUntil = snoozedPickupAlerts[`order:${o.id}`] ?? 0;
+        if (snoozeUntil > nowMs) return false;
+        const refMs =
+          extractTimestampMs(o.courierNotifiedAt) ??
+          extractTimestampMs(o.updatedAt) ??
+          extractTimestampMs(o.createdAt);
+        return refMs !== null && nowMs - refMs >= COURIER_PICKUP_DELAY_MS;
+      })
+      .map((o) => {
+        const refMs =
+          extractTimestampMs(o.courierNotifiedAt) ??
+          extractTimestampMs(o.updatedAt) ??
+          extractTimestampMs(o.createdAt) ??
+          nowMs;
+        return {
+          order: o,
+          elapsedMinutes: Math.max(COURIER_PICKUP_DELAY_MINUTES, Math.floor((nowMs - refMs) / 60000)),
+        };
+      });
+  }, [orders, activeCourier, nowMs, snoozedPickupAlerts]);
+
+  const overduePickupErrands = useMemo(() => {
+    if (!activeCourier) return [];
+    return errandDeliveries
+      .filter((e) => {
+        if (e.assignedCourierId !== activeCourier.id) return false;
+        if (e.status !== 'courier_accepted') return false;
+        const snoozeUntil = snoozedPickupAlerts[`errand:${e.id}`] ?? 0;
+        if (snoozeUntil > nowMs) return false;
+        const refMs =
+          extractTimestampMs(e.courierAcceptedAt) ??
+          extractTimestampMs(e.updatedAt) ??
+          extractTimestampMs(e.createdAt);
+        return refMs !== null && nowMs - refMs >= COURIER_PICKUP_DELAY_MS;
+      })
+      .map((e) => {
+        const refMs =
+          extractTimestampMs(e.courierAcceptedAt) ??
+          extractTimestampMs(e.updatedAt) ??
+          extractTimestampMs(e.createdAt) ??
+          nowMs;
+        return {
+          errand: e,
+          elapsedMinutes: Math.max(COURIER_PICKUP_DELAY_MINUTES, Math.floor((nowMs - refMs) / 60000)),
+        };
+      });
+  }, [errandDeliveries, activeCourier, nowMs, snoozedPickupAlerts]);
+
+  // Browser notification when any pickup delay crosses 15 minutes
+  useEffect(() => {
+    if (!myCourier?.active || myCourier.id !== activeCourier?.id) return;
+    const items: { key: string; title: string; body: string }[] = [
+      ...overduePickupOrders.map(({ order, elapsedMinutes }) => ({
+        key: `order:${order.id}`,
+        title: `تنبيه تأخير استلام الأوردر #${order.orderNumber}`,
+        body: `مرّ ${elapsedMinutes} دقيقة ولم تستلم الأوردر من المطعم/المحل بعد. افتح التطبيق لتأكيد الاستمرار أو إلغاء المشوار لإسناده لدليفري آخر.`,
+      })),
+      ...overduePickupErrands.map(({ errand, elapsedMinutes }) => ({
+        key: `errand:${errand.id}`,
+        title: `تنبيه تأخير مشوار سند وصلي #${errand.errandNumber}`,
+        body: `مرّ ${elapsedMinutes} دقيقة منذ موافقتك دون بدء التوصيل. أكد استمرارك أو ألغِ المشوار لإسناده لمندوب آخر.`,
+      })),
+    ];
+    for (const it of items) {
+      if (notifiedDelayKeysRef.current.has(it.key)) continue;
+      notifiedDelayKeysRef.current.add(it.key);
+      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+        try {
+          new Notification(it.title, { body: it.body, dir: 'rtl', lang: 'ar' });
+        } catch {
+          // Non-blocking notification fallback
+        }
+      }
+    }
+  }, [overduePickupOrders, overduePickupErrands, myCourier?.active, myCourier?.id, activeCourier?.id]);
+
+  function handleContinueDelayedTrip(key: string, label: string) {
+    setSnoozedPickupAlerts((prev) => ({
+      ...prev,
+      [key]: Date.now() + COURIER_PICKUP_DELAY_MS,
+    }));
+    notifiedDelayKeysRef.current.delete(key);
+    setFeedback(`تم تأكيد استمرارك في ${label} — يرجى سرعة استلام الأوردر وتحديث الحالة فور التحرك.`);
+    window.setTimeout(() => setFeedback(null), 4500);
+  }
+
+  async function handleReleaseStoreOrder(order: Order, customReason?: string) {
+    if (!userUid || busyOrderRef.current || !activeCourier) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setErrorMsg('لا يوجد اتصال بالإنترنت حالياً. يرجى التحقق من الشبكة والمحاولة مرة أخرى.');
+      return;
+    }
+    busyOrderRef.current = true;
+    setBusyOrderId(order.id);
+    setErrorMsg(null);
+    setFeedback(null);
+    const cleanReason = (customReason ?? '').trim().slice(0, 120);
+    try {
+      const releaseNote = `${POST_ACCEPT_CANCEL_PREFIX}المندوب ${activeCourier.name}${
+        cleanReason ? ` (السبب: ${cleanReason})` : ''
+      } — يرجى إسناد الطلب لدليفري آخر فوراً`.slice(0, 300);
+
+      await updateDoc(doc(db, 'orders', order.id), {
+        assignedCourierId: '',
+        assignedCourierName: '',
+        assignedCourierPhone: '',
+        courierSeen: false,
+        deliveryStage: order.status === 'preparing' ? 'preparing_at_restaurant' : 'confirmed',
+        courierReleaseNote: releaseNote,
+        updatedAt: serverTimestamp(),
+      });
+
+      if (myCourier?.active && myCourier.id === activeCourier.id) {
+        try {
+          await updateDoc(
+            doc(db, 'couriers', myCourier.id),
+            buildCourierCancelIncrementPayload(myCourier)
+          );
+        } catch (penaltyErr) {
+          console.warn('Could not increment courier cancellation counter:', penaltyErr);
+        }
+      }
+
+      void sendSanadNotification({
+        recipientScope: 'store_ops',
+        senderUid: userUid,
+        category: 'system',
+        title: `تنبيه عاجل: الدليفري ${activeCourier.name} ألغى توصيل الطلب #${order.orderNumber}`,
+        body: `ألغى المندوب موافقته على المشوار${
+          cleanReason ? ` (${cleanReason})` : ''
+        } — يرجى فتح لوحة الطلبات وإسناد الطلب لدليفري آخر فوراً.`,
+        targetPage: 'supervisor',
+        targetTab: 'orders',
+        refId: order.id,
+      });
+
+      setConfirmReleaseOrderId(null);
+      setReleaseOrderReason('');
+      setFeedback(
+        `تم إلغاء موافقتك على الطلب ${order.orderNumber} وإبلاغ المشرف فوراً لإسناده لدليفري آخر (تم تسجيل الإلغاء في تقييم الشهر).`
+      );
+      window.setTimeout(() => setFeedback(null), 6000);
+    } catch (err) {
+      console.error('Failed to release store order:', err);
+      setErrorMsg(formatCourierActionError(err, 'تعذر إلغاء المشوار وإعادته للمشرف حالياً.'));
+    } finally {
+      busyOrderRef.current = false;
+      setBusyOrderId(null);
+    }
+  }
 
   async function handleAcknowledgeOrder(order: Order) {
     if (!userUid || busyOrderRef.current) return;
@@ -1759,14 +1992,27 @@ export function CourierPortalView({
               </span>
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-amber-400/20 border border-amber-300/40 text-[#FCD34D] text-[11px] font-bold">
                 <Star className="w-3.5 h-3.5 fill-[#FCD34D] text-[#FCD34D]" />
-                {ratingStats.count > 0 ? (
+                {ratingStats.count > 0 || ratingStats.monthlyCancels > 0 ? (
                   <span className="font-mono-nums">
-                    {ratingStats.avg.toFixed(1)} ({ratingStats.count} تقييم)
+                    {ratingStats.avg.toFixed(1)}
+                    {ratingStats.count > 0 ? ` (${ratingStats.count} تقييم)` : ''}
                   </span>
                 ) : (
                   <span>لا توجد تقييمات بعد</span>
                 )}
               </span>
+              {ratingStats.monthlyCancels > 0 && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-rose-500/25 border border-rose-300/50 text-rose-100 text-[11px] font-bold">
+                  <AlertTriangle className="w-3.5 h-3.5 text-rose-200" />
+                  <span>إلغاءات هذا الشهر: {ratingStats.monthlyCancels}</span>
+                </span>
+              )}
+              {isTopRatedCourier(ratingStats) && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-gradient-to-l from-amber-400 to-yellow-300 text-[#13202C] text-[11px] font-extrabold shadow-xs">
+                  <Award className="w-3.5 h-3.5 text-[#9A4E12]" />
+                  <span>مندوب مميّز ★</span>
+                </span>
+              )}
             </div>
             <p className="text-xs text-slate-300 mt-1">
               نظام حسابك الحالي: {activeCourierOwnershipMeta.labelAr} — مع تفصيل تلقائي للنقدي اللي في إيدك والمدفوع إنستا باي وفودافون كاش.
@@ -1910,19 +2156,154 @@ export function CourierPortalView({
 
         <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-4 col-span-2 lg:col-span-1">
           <div className="flex items-center justify-between text-xs text-[#9A4E12] font-semibold">
-            <span>تقييم العملاء</span>
+            <span>التقييم والالتزام</span>
             <Star className="w-4 h-4 text-amber-500 fill-amber-400" />
           </div>
           <div className="font-mono-nums text-2xl font-extrabold text-[#13202C] mt-1">
-            {ratingStats.count > 0 ? `${ratingStats.avg.toFixed(1)} / 5` : '—'}
+            {ratingStats.count > 0 || ratingStats.monthlyCancels > 0
+              ? `${ratingStats.avg.toFixed(1)} / 5`
+              : '—'}
           </div>
-          <div className="text-[11px] text-slate-600 mt-0.5">
-            {ratingStats.count > 0
-              ? `من إجمالي ${ratingStats.count} تقييم عميل`
-              : 'سيظهر فور تقييم العملاء'}
+          <div className="text-[11px] text-slate-600 mt-0.5 space-y-0.5">
+            <div>
+              {ratingStats.count > 0
+                ? `من إجمالي ${ratingStats.count} تقييم عميل`
+                : 'سيظهر فور تقييم العملاء'}
+            </div>
+            {ratingStats.monthlyCancels > 0 && (
+              <div className="text-rose-700 font-bold">
+                إلغاءات الشهر: {ratingStats.monthlyCancels} (خصم −{ratingStats.penalty.toFixed(2)}★)
+              </div>
+            )}
           </div>
         </div>
       </div>
+
+      {/* Urgent 15-Minute Pickup Delay Alert Banner */}
+      {(overduePickupOrders.length > 0 || overduePickupErrands.length > 0) && (
+        <div
+          role="alert"
+          className="rounded-2xl border-2 border-rose-400 bg-gradient-to-l from-rose-50 via-amber-50 to-white p-4 sm:p-5 space-y-3 shadow-sm print:hidden"
+        >
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0 animate-pulse">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div className="space-y-0.5">
+              <h2 className="font-display text-sm sm:text-base font-extrabold text-rose-900">
+                تنبيه تأخير استلام الأوردر (+{COURIER_PICKUP_DELAY_MINUTES} دقيقة)
+              </h2>
+              <p className="text-xs text-rose-800 leading-relaxed">
+                تأخرت أكثر من ربع ساعة عن استلام الأوردر من المطعم أو المحل. يرجى التأكيد فوراً هل ستكمل المشوار أم تلغيه لإسناده لدليفري آخر حتى لا يتأخر العميل (إلغاء المشوار بعد الموافقة يخفض التقييم تدريجياً ويظهر للمشرف في تقييم آخر الشهر).
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            {overduePickupOrders.map(({ order, elapsedMinutes }) => {
+              const pickupGroups = getOrderPickupGroups(order);
+              const shopNames = pickupGroups.map((g) => g.shopName).join('، ') || 'المطعم / المحل';
+              return (
+                <div
+                  key={`overdue-ord-${order.id}`}
+                  className="bg-white border border-rose-200 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="space-y-1 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono-nums font-extrabold text-[#13202C]">
+                        طلب #{order.orderNumber}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 font-bold text-[11px]">
+                        متأخر {elapsedMinutes} دقيقة عن الاستلام
+                      </span>
+                    </div>
+                    <div className="text-slate-600">
+                      الاستلام من: <strong className="text-[#13202C]">{shopNames}</strong> · العميل:{' '}
+                      <strong>{order.customerName}</strong>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={busyOrderId === order.id}
+                      onClick={() =>
+                        handleContinueDelayedTrip(`order:${order.id}`, `الطلب #${order.orderNumber}`)
+                      }
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer transition-colors disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>موافق — مستمر في المشوار</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyOrderId === order.id}
+                      onClick={() =>
+                        void handleReleaseStoreOrder(
+                          order,
+                          `تأخير أكثر من ${COURIER_PICKUP_DELAY_MINUTES} دقيقة عن الاستلام`
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer transition-colors disabled:opacity-50"
+                    >
+                      <XCircle className="w-4 h-4" />
+                      <span>إلغاء المشوار لإسناده لدليفري آخر</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+
+            {overduePickupErrands.map(({ errand, elapsedMinutes }) => (
+              <div
+                key={`overdue-err-${errand.id}`}
+                className="bg-white border border-rose-200 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="space-y-1 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono-nums font-extrabold text-[#13202C]">
+                      سند وصلي #{errand.errandNumber}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 font-bold text-[11px]">
+                      متأخر {elapsedMinutes} دقيقة عن التحرك
+                    </span>
+                  </div>
+                  <div className="text-slate-600">
+                    المستلم: <strong className="text-[#13202C]">{errand.recipientName}</strong> ·{' '}
+                    {errand.recipientAddress}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={busyErrandId === errand.id}
+                    onClick={() =>
+                      handleContinueDelayedTrip(`errand:${errand.id}`, `مشوار وصلي #${errand.errandNumber}`)
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer transition-colors disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>موافق — مستمر في المشوار</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyErrandId === errand.id}
+                    onClick={() =>
+                      void handleDeclineErrand(
+                        errand,
+                        `تأخير أكثر من ${COURIER_PICKUP_DELAY_MINUTES} دقيقة بعد الموافقة`
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer transition-colors disabled:opacity-50"
+                  >
+                    <XCircle className="w-4 h-4" />
+                    <span>إلغاء المشوار لإسناده لدليفري آخر</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Mode Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3 print:hidden">
@@ -2392,6 +2773,58 @@ export function CourierPortalView({
                     {/* Courier Status Action Buttons */}
                     {(isUnreadDispatch || canStart || canDeliver) && (
                       <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
+                        {canStart &&
+                          (confirmReleaseOrderId === order.id ? (
+                            <div className="w-full rounded-xl bg-rose-50 border border-rose-300 p-3 space-y-2">
+                              <div className="text-xs font-extrabold text-rose-900 flex items-center gap-1.5">
+                                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                                <span>
+                                  تأكيد إلغاء الموافقة على الطلب #{order.orderNumber} (سيُبلغ المشرف فوراً لإسناده لدليفري آخر ويُنقص تقييمك تدريجياً)
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <input
+                                  type="text"
+                                  value={releaseOrderReason}
+                                  onChange={(e) => setReleaseOrderReason(e.target.value)}
+                                  placeholder="سبب الإلغاء / الظرف الطارئ (اختياري)"
+                                  className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg border border-rose-200 bg-white text-xs text-[#13202C]"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={busyOrderId === order.id}
+                                  onClick={() => void handleReleaseStoreOrder(order, releaseOrderReason)}
+                                  className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold disabled:opacity-50 cursor-pointer"
+                                >
+                                  {busyOrderId === order.id ? 'جاري الإلغاء...' : 'تأكيد إلغاء المشوار'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busyOrderId === order.id}
+                                  onClick={() => {
+                                    setConfirmReleaseOrderId(null);
+                                    setReleaseOrderReason('');
+                                  }}
+                                  className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-600 text-xs font-bold cursor-pointer"
+                                >
+                                  تراجع
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={busyOrderId === order.id}
+                              onClick={() => {
+                                setConfirmReleaseOrderId(order.id);
+                                setReleaseOrderReason('');
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer me-auto"
+                            >
+                              <XCircle className="w-4 h-4" />
+                              <span>إلغاء الموافقة (ظروف طارئة)</span>
+                            </button>
+                          ))}
                         {isUnreadDispatch && (
                           <button
                             type="button"
@@ -2658,15 +3091,68 @@ export function CourierPortalView({
                       )}
 
                       {errand.status === 'courier_accepted' && (
-                        <button
-                          type="button"
-                          disabled={busyErrandId === errand.id}
-                          onClick={() => void handleStartErrand(errand)}
-                          className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#C86D24] hover:bg-[#AE5D1D] text-white text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
-                        >
-                          <Truck className="w-4 h-4" />
-                          <span>بدء التوصيل الآن</span>
-                        </button>
+                        <>
+                          {confirmCancelErrandId === errand.id ? (
+                            <div className="w-full rounded-xl bg-rose-50 border border-rose-300 p-3 space-y-2">
+                              <div className="text-xs font-extrabold text-rose-900 flex items-center gap-1.5">
+                                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                                <span>
+                                  تأكيد إلغاء الموافقة على مشوار #{errand.errandNumber} (سيُبلغ المشرف فوراً لإسناده لدليفري آخر ويُنقص تقييمك تدريجياً)
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <input
+                                  type="text"
+                                  value={cancelErrandReason}
+                                  onChange={(e) => setCancelErrandReason(e.target.value)}
+                                  placeholder="سبب الإلغاء / الظرف الطارئ (اختياري)"
+                                  className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg border border-rose-200 bg-white text-xs text-[#13202C]"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={busyErrandId === errand.id}
+                                  onClick={() => void handleDeclineErrand(errand, cancelErrandReason)}
+                                  className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold disabled:opacity-50 cursor-pointer"
+                                >
+                                  {busyErrandId === errand.id ? 'جاري الإلغاء...' : 'تأكيد إلغاء المشوار'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busyErrandId === errand.id}
+                                  onClick={() => {
+                                    setConfirmCancelErrandId(null);
+                                    setCancelErrandReason('');
+                                  }}
+                                  className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-600 text-xs font-bold cursor-pointer"
+                                >
+                                  تراجع
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={busyErrandId === errand.id}
+                              onClick={() => {
+                                setConfirmCancelErrandId(errand.id);
+                                setCancelErrandReason('');
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer me-auto"
+                            >
+                              <XCircle className="w-4 h-4" />
+                              <span>إلغاء الموافقة (ظروف طارئة)</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busyErrandId === errand.id}
+                            onClick={() => void handleStartErrand(errand)}
+                            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#C86D24] hover:bg-[#AE5D1D] text-white text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
+                          >
+                            <Truck className="w-4 h-4" />
+                            <span>بدء التوصيل الآن</span>
+                          </button>
+                        </>
                       )}
 
                       {(errand.status === 'courier_accepted' || errand.status === 'in_transit') && (

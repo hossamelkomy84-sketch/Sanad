@@ -26,7 +26,7 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { formatEGP } from '../utils/pricing';
+import { formatEGP, PHARMACY_COMMISSION_PERCENT } from '../utils/pricing';
 import { buildWhatsAppUrl } from '../utils/whatsappMessages';
 import { sendSanadNotification } from '../utils/sanadNotifications';
 import {
@@ -153,9 +153,13 @@ export const SupervisorPharmacyPrescriptionsManager: React.FC<
   }, [requests, statusFilter, searchTerm]);
 
   const getDraft = (req: PharmacyPrescriptionRequest) => {
+    const reverseBase =
+      req.quotedTotalEgp > 0
+        ? Math.round((req.quotedTotalEgp / (1 + PHARMACY_COMMISSION_PERCENT / 100)) * 100) / 100
+        : 0;
     return (
       quoteDrafts[req.id] || {
-        medicinesTotal: req.quotedTotalEgp > 0 ? String(req.quotedTotalEgp) : '',
+        medicinesTotal: reverseBase > 0 ? String(reverseBase) : '',
         deliveryFee: req.deliveryFeeEgp > 0 ? String(req.deliveryFeeEgp) : '25',
         note: req.pharmacistNote || '',
       }
@@ -179,11 +183,11 @@ export const SupervisorPharmacyPrescriptionsManager: React.FC<
 
   const handleSendQuote = async (req: PharmacyPrescriptionRequest) => {
     const draft = getDraft(req);
-    const medsPrice = Number(draft.medicinesTotal);
+    const origMedsPrice = Number(draft.medicinesTotal);
     const deliveryFee = Number(draft.deliveryFee || 0);
 
-    if (!Number.isFinite(medsPrice) || medsPrice <= 0 || medsPrice > 50000) {
-      setErrorMsg('يرجى إدخال سعر أدوية صحيح أكبر من 0 ج.م.');
+    if (!Number.isFinite(origMedsPrice) || origMedsPrice <= 0 || origMedsPrice > 47500) {
+      setErrorMsg('يرجى إدخال ثمن العلاج الأصلي بشكل صحيح أكبر من 0 ج.م.');
       return;
     }
     if (!Number.isFinite(deliveryFee) || deliveryFee < 0 || deliveryFee > 1000) {
@@ -194,11 +198,13 @@ export const SupervisorPharmacyPrescriptionsManager: React.FC<
     setBusyId(req.id);
     setErrorMsg(null);
     try {
-      const roundedMeds = Math.round(medsPrice * 100) / 100;
+      // Pharmacy store commission is 5% (e.g. 100 EGP original medicine -> 105 EGP shown to customer)
+      const customerMedsTotal =
+        Math.round(origMedsPrice * (1 + PHARMACY_COMMISSION_PERCENT / 100) * 100) / 100;
       const roundedDelivery = Math.round(deliveryFee * 100) / 100;
       await updateDoc(doc(db, 'pharmacyPrescriptions', req.id), {
         status: 'quoted',
-        quotedTotalEgp: roundedMeds,
+        quotedTotalEgp: customerMedsTotal,
         deliveryFeeEgp: roundedDelivery,
         pharmacistNote: draft.note.trim().slice(0, 600),
         quotedByUid: supervisorUid,
@@ -214,7 +220,7 @@ export const SupervisorPharmacyPrescriptionsManager: React.FC<
           senderUid: supervisorUid,
           category: 'pharmacy',
           title: `وصلت تسعيرة روشتتك (${req.requestNumber})`,
-          body: `إجمالي الأدوية والتوصيل: ${formatEGP(roundedMeds + roundedDelivery)}. افتح طلباتي لتأكيد التوصيل الآن.`,
+          body: `إجمالي الأدوية والتوصيل: ${formatEGP(customerMedsTotal + roundedDelivery)}. افتح طلباتي لتأكيد التوصيل الآن.`,
           targetPage: 'track',
           targetTab: 'pharmacy_prescriptions',
           refId: req.id,
@@ -582,18 +588,21 @@ export const SupervisorPharmacyPrescriptionsManager: React.FC<
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                           <div>
                             <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                              إجمالي سعر الأدوية (ج.م) *
+                              ثمن العلاج الأصلي (ج.م) *{' '}
+                              <span className="text-teal-700">
+                                (تُضاف +{PHARMACY_COMMISSION_PERCENT}% تلقائياً للعميل)
+                              </span>
                             </label>
                             <input
                               type="number"
                               min="1"
-                              max="50000"
+                              max="47500"
                               step="0.5"
                               value={draft.medicinesTotal}
                               onChange={(e) =>
                                 updateDraft(req.id, { medicinesTotal: e.target.value }, req)
                               }
-                              placeholder="مثال: 245"
+                              placeholder="مثال: 100"
                               className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm font-mono-nums font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
                             />
                           </div>
@@ -632,34 +641,58 @@ export const SupervisorPharmacyPrescriptionsManager: React.FC<
                           />
                         </div>
 
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="text-xs font-bold text-teal-900">
-                            الإجمالي للعميل:{' '}
-                            <span className="font-mono-nums text-sm font-extrabold">
-                              {formatEGP(
-                                (Number(draft.medicinesTotal) || 0) +
-                                  (Number(draft.deliveryFee) || 0)
-                              )}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleSendQuote(req)}
-                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0D5B6B] hover:bg-[#0A4A57] text-white text-xs font-extrabold shadow-sm cursor-pointer disabled:opacity-60"
-                          >
-                            {isBusy ? (
-                              <Loader2 className="w-4 h-4 animate-spin" />
-                            ) : (
-                              <Send className="w-4 h-4" />
-                            )}
-                            <span>
-                              {req.status === 'quoted'
-                                ? 'تحديث التسعيرة للعميل'
-                                : 'إرسال السعر للعميل'}
-                            </span>
-                          </button>
-                        </div>
+                        {(() => {
+                          const origVal = Number(draft.medicinesTotal) || 0;
+                          const feeVal = Number(draft.deliveryFee) || 0;
+                          const customerMeds =
+                            origVal > 0
+                              ? Math.round(
+                                  origVal * (1 + PHARMACY_COMMISSION_PERCENT / 100) * 100
+                                ) / 100
+                              : 0;
+                          const commissionAmt =
+                            origVal > 0 ? Math.round((customerMeds - origVal) * 100) / 100 : 0;
+                          return (
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="space-y-0.5 text-xs font-bold text-teal-900">
+                                <div>
+                                  سعر العلاج للعميل (+{PHARMACY_COMMISSION_PERCENT}%):{' '}
+                                  <span className="font-mono-nums font-extrabold text-teal-800">
+                                    {formatEGP(customerMeds)}
+                                  </span>
+                                  {origVal > 0 && (
+                                    <span className="text-[11px] text-slate-500 font-normal mr-1.5">
+                                      (أصلي {formatEGP(origVal)} + عمولة {formatEGP(commissionAmt)})
+                                    </span>
+                                  )}
+                                </div>
+                                <div>
+                                  الإجمالي الكلي للعميل (شامل التوصيل):{' '}
+                                  <span className="font-mono-nums text-sm font-extrabold">
+                                    {formatEGP(customerMeds + feeVal)}
+                                  </span>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleSendQuote(req)}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0D5B6B] hover:bg-[#0A4A57] text-white text-xs font-extrabold shadow-sm cursor-pointer disabled:opacity-60"
+                              >
+                                {isBusy ? (
+                                  <Loader2 className="w-4 h-4 animate-spin" />
+                                ) : (
+                                  <Send className="w-4 h-4" />
+                                )}
+                                <span>
+                                  {req.status === 'quoted'
+                                    ? 'تحديث التسعيرة للعميل'
+                                    : 'إرسال السعر للعميل'}
+                                </span>
+                              </button>
+                            </div>
+                          );
+                        })()}
                       </div>
                     )}
 

@@ -7,7 +7,7 @@ import {
   OrderItem,
   OrderStatus,
 } from '../types';
-import { isDirectMenuPriceCategory } from './pricing';
+import { getCategoryCommissionPercent } from './pricing';
 
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
@@ -58,6 +58,7 @@ export function buildMerchantOrderEntries(params: {
       grossTotal: number;
       commissionTotal: number;
       netTotal: number;
+      commissionPct: number;
     }
   >();
 
@@ -71,42 +72,37 @@ export function buildMerchantOrderEntries(params: {
     }
 
     const qty = Math.max(1, Math.floor(item.quantity));
-    const isDirectMenu = isDirectMenuPriceCategory(item.category);
+    const commissionPct =
+      typeof item.appProfitPercent === 'number' && item.appProfitPercent >= 0 && item.appProfitPercent <= 50
+        ? item.appProfitPercent
+        : getCategoryCommissionPercent(item.category);
 
-    // Customer-facing menu/base price per unit (already includes meal size & addon extras)
-    const grossUnitPrice =
-      Number.isFinite(item.basePrice) && item.basePrice > 0
-        ? Math.round(item.basePrice * 100) / 100
-        : Number.isFinite(item.unitFinalPrice) && item.unitFinalPrice > 0
-          ? Math.round(item.unitFinalPrice * 100) / 100
-          : 0;
-    const lineGrossTotal = Math.round(grossUnitPrice * qty * 100) / 100;
-    if (lineGrossTotal <= 0) continue;
+    // Merchant's exact base price per unit (already includes meal size & addon extras)
+    const merchantBaseUnit =
+      typeof item.merchantOriginalPrice === 'number' && item.merchantOriginalPrice > 0
+        ? Math.round(item.merchantOriginalPrice * 100) / 100
+        : Number.isFinite(item.basePrice) && item.basePrice > 0
+          ? Math.round(item.basePrice * 100) / 100
+          : Number.isFinite(item.unitFinalPrice) && item.unitFinalPrice > 0
+            ? Math.round(item.unitFinalPrice * 100) / 100
+            : 0;
+    const lineNetTotal = Math.round(merchantBaseUnit * qty * 100) / 100;
+    if (lineNetTotal <= 0) continue;
 
-    // Non-restaurant items where supervisor previously added +5% markup on top of wholesale price
-    const hasPreAddedMarkup =
-      !isDirectMenu &&
-      typeof item.appProfitLineTotal === 'number' &&
-      item.appProfitLineTotal > 0 &&
-      typeof item.merchantOriginalPrice === 'number' &&
-      item.merchantOriginalPrice > 0 &&
-      grossUnitPrice > item.merchantOriginalPrice + 0.005;
-
-    // Sanad takes strictly 5% commission from every restaurant/cafe/sweets order (partner receives 95% net)
-    const lineCommission = hasPreAddedMarkup
-      ? Math.round(item.appProfitLineTotal! * 100) / 100
-      : Math.round(lineGrossTotal * 0.05 * 100) / 100;
-    const lineNetTotal = hasPreAddedMarkup
-      ? Math.round(item.merchantOriginalPrice! * qty * 100) / 100
-      : Math.max(0.01, Math.round((lineGrossTotal - lineCommission) * 100) / 100);
+    // Customer pays basePrice + exact category commission (5% restaurants, 8% store, 30% mobile accessories)
+    const lineCommission =
+      typeof item.appProfitLineTotal === 'number' && item.appProfitLineTotal >= 0
+        ? Math.round(item.appProfitLineTotal * 100) / 100
+        : Math.round(lineNetTotal * (commissionPct / 100) * 100) / 100;
+    const lineGrossTotal = Math.round((lineNetTotal + lineCommission) * 100) / 100;
 
     const mItem: MerchantOrderItem = {
       productId: item.productId,
       name: item.name.trim().slice(0, 140) || 'منتج',
       quantity: qty,
       unitLabel: (item.unitLabel || 'قطعة').trim().slice(0, 40),
-      basePrice: grossUnitPrice,
-      lineCostTotal: lineGrossTotal,
+      basePrice: merchantBaseUnit,
+      lineCostTotal: lineNetTotal,
     };
     if (item.selectedSizeLabel) {
       mItem.selectedSizeLabel = item.selectedSizeLabel.slice(0, 40);
@@ -116,6 +112,9 @@ export function buildMerchantOrderEntries(params: {
     }
     if (typeof item.extrasBasePrice === 'number' && item.extrasBasePrice > 0) {
       mItem.extrasBasePrice = Math.round(item.extrasBasePrice * 100) / 100;
+    }
+    if (item.addedAfterSubmit) {
+      mItem.addedAfterSubmit = true;
     }
 
     const existing = grouped.get(rawMerchantId);
@@ -135,6 +134,7 @@ export function buildMerchantOrderEntries(params: {
         grossTotal: lineGrossTotal,
         commissionTotal: lineCommission,
         netTotal: lineNetTotal,
+        commissionPct,
       });
     }
   }
@@ -143,6 +143,10 @@ export function buildMerchantOrderEntries(params: {
   for (const [merchantId, group] of grouped.entries()) {
     if (group.items.length === 0 || group.netTotal <= 0) continue;
     const merchantOrderId = buildMerchantOrderId(orderId, merchantId);
+    const effectivePct =
+      group.netTotal > 0
+        ? Math.min(50, Math.round((group.commissionTotal / group.netTotal) * 1000) / 10)
+        : group.commissionPct;
     entries.push({
       merchantOrderId,
       merchantId,
@@ -156,7 +160,7 @@ export function buildMerchantOrderEntries(params: {
         items: group.items.slice(0, 30),
         totalUnits: Math.min(500, group.totalUnits),
         grossOrderTotal: Math.min(5000000, group.grossTotal),
-        appCommissionPercent: 5,
+        appCommissionPercent: effectivePct,
         appCommissionAmount: Math.min(2500000, group.commissionTotal),
         merchantCostTotal: Math.min(5000000, group.netTotal),
         orderStatus: 'pending',

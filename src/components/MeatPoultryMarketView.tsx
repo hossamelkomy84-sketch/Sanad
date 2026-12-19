@@ -1,4 +1,5 @@
 import { memo, useMemo, useState } from 'react';
+import { QuickEditProductButton } from '../context/QuickProductEditContext';
 import {
   ArrowRight,
   Check,
@@ -466,6 +467,12 @@ const SanadMeatPoultryCard = memo(function SanadMeatPoultryCard({
         >
           <Heart className={`w-3.5 h-3.5 ${isWishlisted ? 'fill-current' : ''}`} />
         </button>
+
+        <QuickEditProductButton
+          product={product}
+          compact
+          className={`absolute ${discountPct > 0 ? 'top-9' : 'top-2'} right-2 z-20 w-8 h-8 rounded-full bg-[#13202C]/92 hover:bg-[#C86D24] text-amber-300 hover:text-white border border-amber-400/60 shadow-md flex items-center justify-center transition-all active:scale-90 cursor-pointer`}
+        />
       </div>
 
       {/* Sanad Card Body */}

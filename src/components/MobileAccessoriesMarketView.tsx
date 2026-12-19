@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { QuickEditProductButton } from '../context/QuickProductEditContext';
 import {
   ArrowRight,
   Check,
@@ -355,12 +356,17 @@ export const MobileAccessoriesMarketView: React.FC<MobileAccessoriesMarketViewPr
             const isUnpriced = !Number.isFinite(product.basePrice) || product.basePrice <= 0;
             const finalPrice = isUnpriced
               ? 0
-              : calculateWeightedUnitPrice(product.basePrice, paymentMethod, 1);
+              : calculateWeightedUnitPrice(product.basePrice, paymentMethod, 1, product.category);
             const comparePrice =
               !isUnpriced &&
               product.compareAtBasePrice &&
               product.compareAtBasePrice > product.basePrice
-                ? calculateWeightedUnitPrice(product.compareAtBasePrice, paymentMethod, 1)
+                ? calculateWeightedUnitPrice(
+                    product.compareAtBasePrice,
+                    paymentMethod,
+                    1,
+                    product.category
+                  )
                 : null;
             const monthly =
               !isUnpriced && paymentMethod === 'installment3'
@@ -404,6 +410,11 @@ export const MobileAccessoriesMarketView: React.FC<MobileAccessoriesMarketViewPr
                       عرض خاص
                     </span>
                   )}
+                  <QuickEditProductButton
+                    product={product}
+                    compact
+                    className={`absolute ${comparePrice ? 'top-9' : 'top-2'} right-2 z-20 w-8 h-8 rounded-full bg-[#13202C]/92 hover:bg-[#C86D24] text-amber-300 hover:text-white border border-amber-400/60 shadow-md flex items-center justify-center transition-all active:scale-90 cursor-pointer`}
+                  />
                 </div>
 
                 <div className="p-2.5 sm:p-3.5 flex-1 flex flex-col">

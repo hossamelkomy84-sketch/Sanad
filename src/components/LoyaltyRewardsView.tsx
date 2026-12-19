@@ -10,6 +10,7 @@ import {
   Share2,
   ShoppingBag,
   Sparkles,
+  Star,
   TrendingUp,
   UserPlus,
   Users,
@@ -60,6 +61,8 @@ function renderLedgerIcon(type: LoyaltyLedgerItem['type']) {
       return <Clock className="w-4 h-4 text-amber-700" />;
     case 'car_ride_earned':
       return <Car className="w-4 h-4 text-sky-700" />;
+    case 'rating_bonus':
+      return <Star className="w-4 h-4 text-amber-500 fill-amber-400" />;
     case 'referral_sent':
       return <Users className="w-4 h-4 text-[#C86D24]" />;
     case 'referral_welcome':
@@ -373,9 +376,11 @@ export function LoyaltyRewardsView({
                   {isEn ? 'From Orders & Rides' : 'من الطلبات والرحلات'}
                 </div>
                 <div className="font-mono-nums text-base font-extrabold text-white mt-0.5">
-                  {(loyaltySummary.orderEarnedPoints + loyaltySummary.carRideEarnedPoints).toLocaleString(
-                    isEn ? 'en-US' : 'ar-EG'
-                  )}
+                  {(
+                    loyaltySummary.orderEarnedPoints +
+                    loyaltySummary.carRideEarnedPoints +
+                    loyaltySummary.ratingBonusPoints
+                  ).toLocaleString(isEn ? 'en-US' : 'ar-EG')}
                 </div>
               </div>
               <div className="rounded-xl bg-white/8 border border-white/10 px-3.5 py-2.5">
@@ -572,7 +577,7 @@ export function LoyaltyRewardsView({
           </h2>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
           <div className="p-4 rounded-xl bg-[#F8F9FA] border border-slate-200/80 space-y-1.5">
             <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#13202C]">
               <ShoppingBag className="w-4 h-4 text-[#C86D24]" />
@@ -594,6 +599,18 @@ export function LoyaltyRewardsView({
               {isEn
                 ? `Earn at least +${LOYALTY_CONFIG.carRideMinPoints} points on every completed Sanad Car ride automatically.`
                 : `اكسب +${LOYALTY_CONFIG.carRideMinPoints} نقطة على الأقل تلقائياً مع كل رحلة مكتملة عبر سند كار.`}
+            </p>
+          </div>
+
+          <div className="p-4 rounded-xl bg-amber-50/70 border border-amber-200/90 space-y-1.5">
+            <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#13202C]">
+              <Star className="w-4 h-4 text-amber-500 fill-amber-400" />
+              <span>{isEn ? 'Rate & Earn Instantly' : 'مكافأة التقييم السريع'}</span>
+            </div>
+            <p className="text-xs text-slate-700 leading-relaxed">
+              {isEn
+                ? `Earn +${LOYALTY_CONFIG.ratingBonusPoints} instant bonus points every time you rate your restaurant, courier, or captain.`
+                : `احصل فوراً على +${LOYALTY_CONFIG.ratingBonusPoints} نقطة ولاء هدية مع كل تقييم ترسله بعد استلام طلبك أو رحلتك.`}
             </p>
           </div>
 

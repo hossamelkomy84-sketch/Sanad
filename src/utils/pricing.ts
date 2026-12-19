@@ -1,20 +1,46 @@
 import { CartItem, CategoryId, OrderItem, PaymentMethod } from '../types';
 
 // Internal cost formula constants — never exposed to customers in the UI.
-export const INTERNAL_DELIVERY_PER_UNIT_EGP = 30;
+/** Per-unit hidden delivery markup removed — orders use single order-level shipping fee + exact category commission */
+export const INTERNAL_DELIVERY_PER_UNIT_EGP = 0;
 
-/** Default visible store delivery shipping fee (30 EGP) added to all store orders regardless of payment method */
+/** Default visible store delivery shipping fee (30 EGP) added once per store order */
 export const DEFAULT_STORE_SHIPPING_FEE_EGP = 30;
 
 /** Alias kept for backward compatibility across existing imports */
 export const COD_SHIPPING_FEE_EGP = DEFAULT_STORE_SHIPPING_FEE_EGP;
 
-/** Hidden automatic application profit percentage (5%) added to merchant products upon supervisor price confirmation */
-export const MERCHANT_APP_PROFIT_PERCENT = 5;
+/** Exact customer-facing app commission percentages added on top of basePrice */
+export const STORE_COMMISSION_PERCENT = 8;
+export const RESTAURANT_COMMISSION_PERCENT = 5;
+export const PHARMACY_COMMISSION_PERCENT = 5;
+export const MOBILE_ACCESSORIES_COMMISSION_PERCENT = 30;
+
+/** Default app commission percentage fallback (8% for store items) */
+export const MERCHANT_APP_PROFIT_PERCENT = STORE_COMMISSION_PERCENT;
 
 /**
- * Computes the hidden 5% application profit markup applied to a merchant's entered product price
- * as soon as a supervisor confirms the merchant's price list & products.
+ * Computes the exact app commission percentage added on top of basePrice by category:
+ * - Restaurants, cafes & oriental sweets: 5% (100 -> 105 EGP)
+ * - Pharmacy & medicines: 5% (100 -> 105 EGP)
+ * - Mobile accessories: 30% (100 -> 130 EGP)
+ * - All other store categories: 8% (100 -> 108 EGP)
+ */
+export function getCategoryCommissionPercent(category?: CategoryId): number {
+  if (isDirectMenuPriceCategory(category)) {
+    return RESTAURANT_COMMISSION_PERCENT;
+  }
+  if (category === 'pharmacy') {
+    return PHARMACY_COMMISSION_PERCENT;
+  }
+  if (category === 'mobile_accessories') {
+    return MOBILE_ACCESSORIES_COMMISSION_PERCENT;
+  }
+  return STORE_COMMISSION_PERCENT;
+}
+
+/**
+ * Computes the application commission breakdown for a base product price.
  */
 export function calculateMerchantAppProfit(
   originalPrice: number,
@@ -50,17 +76,18 @@ const INTERNAL_PAYMENT_MARKUP: Record<PaymentMethod, number> = {
 };
 
 /**
- * Categories sold at exact partner menu prices (no per-unit +30 EGP internal delivery markup;
- * customer pays menu price + single order shipping fee, and Sanad deducts 5% commission from the partner).
+ * Categories billed at the 5% restaurant/cafe/oriental sweets commission tier.
  */
 export function isDirectMenuPriceCategory(category?: CategoryId): boolean {
   return category === 'restaurants_cafes' || category === 'oriental_sweets';
 }
 
 /**
- * Computes the direct final price displayed to the customer for a single unit.
- * Restaurant, cafe & oriental sweets menu items sell at their exact menu price (plus the single
- * per-order delivery fee at checkout); other store items use (basePrice + 30 EGP internal delivery) * (1 + paymentRate).
+ * Computes the direct final price displayed to the customer for a single unit:
+ * - Store products: basePrice + 8% commission (e.g. 100 -> 108 EGP)
+ * - Restaurants / Cafes / Oriental sweets / Pharmacy: basePrice + 5% commission (e.g. 100 -> 105 EGP)
+ * - Mobile accessories: basePrice + 30% commission (e.g. 100 -> 130 EGP)
+ * Plus any deferred payment method rate (salary +5%, installment3 +10%).
  */
 export function calculateFinalUnitPrice(
   basePrice: number,
@@ -68,16 +95,15 @@ export function calculateFinalUnitPrice(
   category?: CategoryId
 ): number {
   const safeBase = Number.isFinite(basePrice) && basePrice > 0 ? basePrice : 0;
-  const rate = INTERNAL_PAYMENT_MARKUP[method] ?? 0;
-  const perUnitInternalDelivery = isDirectMenuPriceCategory(category)
-    ? 0
-    : INTERNAL_DELIVERY_PER_UNIT_EGP;
-  return Math.round((safeBase + perUnitInternalDelivery) * (1 + rate));
+  if (safeBase <= 0) return 0;
+  const commissionRate = getCategoryCommissionPercent(category) / 100;
+  const paymentRate = INTERNAL_PAYMENT_MARKUP[method] ?? 0;
+  return Math.round(safeBase * (1 + commissionRate) * (1 + paymentRate));
 }
 
 /**
  * Computes the direct final price for a weight-based item (e.g., 0.25 kg, 0.5 kg, 1 kg, 2 kg).
- * Formula scales base price proportionally by weight while preserving hidden delivery & payment rules.
+ * Scales base price proportionally by weight and applies the exact category commission & payment rate.
  */
 export function calculateWeightedUnitPrice(
   basePricePerKg: number,
@@ -210,8 +236,9 @@ export function calculateCartRewards(subtotal: number, totalUnits: number): Cart
 
 /**
  * Computes complete cart/order financial figures for both customer checkout
- * (finalTotal + visible store delivery shipping fee applied across ALL payment methods)
- * and internal owner reporting (shippingTotal, baseTotal, hidden 5% merchantAppProfitTotal).
+ * (finalTotal + single visible store delivery shipping fee applied across ALL payment methods)
+ * and internal owner reporting (shippingTotal, baseTotal, category-based commission totals:
+ * 8% store, 5% restaurants/cafes/sweets, 30% mobile accessories).
  */
 export function calculateCartFinancials(
   cartItems: CartItem[],
@@ -219,7 +246,6 @@ export function calculateCartFinancials(
   shippingFeeEgp: number = DEFAULT_STORE_SHIPPING_FEE_EGP
 ) {
   let totalUnits = 0;
-  let nonRestaurantUnits = 0;
   let baseTotal = 0;
   let subtotal = 0;
   let merchantAppProfitTotal = 0;
@@ -239,15 +265,16 @@ export function calculateCartFinancials(
           )
         : 0;
       const extrasBasePrice = Math.round((sizeExtra + addonsExtra) * 100) / 100;
-      const effectiveBasePrice = Math.round((product.basePrice * safeWeight + extrasBasePrice) * 100) / 100;
+      const effectiveBasePrice =
+        Math.round((product.basePrice * safeWeight + extrasBasePrice) * 100) / 100;
       const unitFinalPrice = calculateFinalUnitPrice(effectiveBasePrice, method, product.category);
       const lineFinalTotal = unitFinalPrice * qty;
+      const commissionPct = getCategoryCommissionPercent(product.category);
+      const appProfitUnitAmount =
+        Math.round(effectiveBasePrice * (commissionPct / 100) * 100) / 100;
+      const appProfitLineTotal = Math.round(appProfitUnitAmount * qty * 100) / 100;
 
       totalUnits += qty;
-      const isDirectMenu = isDirectMenuPriceCategory(product.category);
-      if (!isDirectMenu) {
-        nonRestaurantUnits += qty;
-      }
       baseTotal += effectiveBasePrice * qty;
       subtotal += lineFinalTotal;
 
@@ -260,58 +287,16 @@ export function calculateCartFinancials(
         unitFinalPrice,
         lineFinalTotal,
         unitLabel: selectedUnitLabel || product.unitLabel,
+        appProfitPercent: commissionPct,
+        appProfitUnitAmount,
+        appProfitLineTotal,
       };
       if (product.merchantId && product.merchantShopName) {
         item.merchantId = product.merchantId;
         item.merchantShopName = product.merchantShopName;
-
-        if (isDirectMenu) {
-          // Restaurants, cafes & sweets: customer pays exact menu price, Sanad deducts strictly 5% commission from the partner
-          const appProfitUnitAmount = Math.round(effectiveBasePrice * 0.05 * 100) / 100;
-          const appProfitLineTotal = Math.round(effectiveBasePrice * qty * 0.05 * 100) / 100;
-          item.merchantOriginalPrice = effectiveBasePrice;
-          item.appProfitPercent = MERCHANT_APP_PROFIT_PERCENT;
-          item.appProfitUnitAmount = appProfitUnitAmount;
-          item.appProfitLineTotal = appProfitLineTotal;
-          merchantAppProfitTotal =
-            Math.round((merchantAppProfitTotal + appProfitLineTotal) * 100) / 100;
-        } else {
-          // Track hidden 5% app profit on confirmed non-restaurant merchant products (never shown to customers)
-          const hasConfirmedProfit =
-            product.supervisorPriceConfirmed === true ||
-            (typeof product.appProfitPercent === 'number' && product.appProfitPercent > 0);
-          if (hasConfirmedProfit) {
-            const origPerUnit =
-              typeof product.merchantOriginalPrice === 'number' && product.merchantOriginalPrice > 0
-                ? product.merchantOriginalPrice
-                : Math.round((product.basePrice / 1.05) * 100) / 100;
-            const effectiveMerchantOriginal =
-              Math.round((origPerUnit * safeWeight + extrasBasePrice) * 100) / 100;
-            const profitPct =
-              typeof product.appProfitPercent === 'number' && product.appProfitPercent > 0
-                ? product.appProfitPercent
-                : MERCHANT_APP_PROFIT_PERCENT;
-            const rawProfitPerUnit =
-              typeof product.appProfitAmount === 'number' && product.appProfitAmount >= 0
-                ? product.appProfitAmount
-                : Math.max(0, product.basePrice - origPerUnit);
-            const appProfitUnitAmount = Math.round(rawProfitPerUnit * safeWeight * 100) / 100;
-            const appProfitLineTotal = Math.round(appProfitUnitAmount * qty * 100) / 100;
-
-            item.merchantOriginalPrice = effectiveMerchantOriginal;
-            item.appProfitPercent = profitPct;
-            item.appProfitUnitAmount = appProfitUnitAmount;
-            item.appProfitLineTotal = appProfitLineTotal;
-            merchantAppProfitTotal =
-              Math.round((merchantAppProfitTotal + appProfitLineTotal) * 100) / 100;
-          } else if (
-            typeof product.merchantOriginalPrice === 'number' &&
-            product.merchantOriginalPrice > 0
-          ) {
-            item.merchantOriginalPrice =
-              Math.round((product.merchantOriginalPrice * safeWeight + extrasBasePrice) * 100) / 100;
-          }
-        }
+        item.merchantOriginalPrice = effectiveBasePrice;
+        merchantAppProfitTotal =
+          Math.round((merchantAppProfitTotal + appProfitLineTotal) * 100) / 100;
       }
       if (selectedSize?.label) {
         item.selectedSizeLabel = selectedSize.label;
@@ -334,7 +319,7 @@ export function calculateCartFinancials(
       : DEFAULT_STORE_SHIPPING_FEE_EGP;
   const codShippingFee = cartItems.length > 0 ? safeDeliveryFee : 0;
   const finalTotal = cartItems.length > 0 ? itemsAfterRewards + codShippingFee : 0;
-  const shippingTotal = nonRestaurantUnits * INTERNAL_DELIVERY_PER_UNIT_EGP + codShippingFee;
+  const shippingTotal = codShippingFee;
   const monthlyInstallment = calculateMonthlyAmount(finalTotal, method);
 
   return {

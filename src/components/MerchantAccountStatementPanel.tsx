@@ -827,6 +827,21 @@ export function MerchantAccountStatementPanel({
                       );
                     })()}
 
+                  {/* Real-time highlight when customer added items during the 5-minute amendment window */}
+                  {order.lastAddedSummary && !isCancelled && (
+                    <div className="rounded-xl bg-emerald-50 border-2 border-emerald-400 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-emerald-950 shadow-xs">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5 animate-pulse" />
+                      <div className="space-y-0.5">
+                        <div className="font-extrabold text-emerald-900">
+                          تحديث فوري: العميل أضاف أصنافاً جديدة على الطلب (خلال مهلة الـ 5 دقائق)
+                        </div>
+                        <div className="text-[11px] font-semibold text-emerald-800">
+                          {order.lastAddedSummary}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Merchant's specific items pulled in this order */}
                   <div className="space-y-1.5">
                     {order.items.map((item, idx) => {
@@ -834,15 +849,25 @@ export function MerchantAccountStatementPanel({
                         Math.round(
                           (Number(item.basePrice) || 0) * Math.max(1, Number(item.quantity) || 1) * 100
                         ) / 100;
+                      const isAdded = Boolean(item.addedAfterSubmit);
                       return (
                         <div
                           key={`${order.id}-${item.productId}-${idx}`}
-                          className="flex items-center justify-between gap-2 text-xs bg-[#F8F9FA]/80 border border-slate-100 rounded-lg px-3 py-2"
+                          className={`flex items-center justify-between gap-2 text-xs rounded-lg px-3 py-2 border ${
+                            isAdded
+                              ? 'bg-emerald-50/90 border-emerald-300'
+                              : 'bg-[#F8F9FA]/80 border-slate-100'
+                          }`}
                         >
                           <div className="min-w-0">
-                            <div className="font-semibold text-[#13202C] truncate">
-                              {item.name}{' '}
+                            <div className="font-semibold text-[#13202C] flex flex-wrap items-center gap-1.5">
+                              <span className="truncate">{item.name}</span>
                               <span className="text-slate-500 font-normal">({item.unitLabel})</span>
+                              {isAdded && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-extrabold shrink-0">
+                                  + إضافة جديدة
+                                </span>
+                              )}
                             </div>
                             {(item.selectedSizeLabel || (item.selectedAddons && item.selectedAddons.length > 0)) && (
                               <div className="text-[11px] text-slate-500 mt-0.5">

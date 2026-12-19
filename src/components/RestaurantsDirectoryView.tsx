@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Award,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -31,6 +32,7 @@ import {
 } from '../data/matrouhRestaurants';
 import { calculateFinalUnitPrice, formatEGP } from '../utils/pricing';
 import { getRestaurantOpenStatus } from '../utils/restaurantHelpers';
+import { isTopRatedMerchant } from '../utils/excellenceBadge';
 import { ProductCard } from './ProductCard';
 import { RestaurantPromoCarousel } from './RestaurantPromoCarousel';
 
@@ -820,6 +822,16 @@ export function RestaurantsDirectoryView({
                       }`}
                     />
                     <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-black/10 to-transparent pointer-events-none" />
+
+                    {isTopRatedMerchant(rating) && (
+                      <span
+                        title="مطعم مميّز بناءً على تقييمات عملاء سند"
+                        className="absolute top-2.5 right-2.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-gradient-to-l from-amber-400 to-yellow-300 text-[#13202C] text-[10px] sm:text-[11px] font-extrabold shadow-sm border border-amber-200/80"
+                      >
+                        <Award className="w-3 h-3 text-[#9A4E12] shrink-0" />
+                        <span>مميّز</span>
+                      </span>
+                    )}
 
                     {activeOffersCount > 0 && (
                       <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-rose-600 text-white text-[10px] sm:text-[11px] font-bold shadow-xs">

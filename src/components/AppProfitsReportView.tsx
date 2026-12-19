@@ -51,7 +51,7 @@ import { downloadArabicCsv, getOrderCreatedDate } from '../utils/exportUtils';
 import {
   calculateMerchantAppProfit,
   formatEGP,
-  MERCHANT_APP_PROFIT_PERCENT,
+  getCategoryCommissionPercent,
 } from '../utils/pricing';
 import { computeQrCommissionBreakdown, getQrMonthKey } from '../utils/qrCreditHelpers';
 
@@ -169,16 +169,17 @@ function resolveOrderItemAppProfit(
     };
   }
 
-  // Case 2: Live product is confirmed with 5% app profit markup
+  // Case 2: Live product commission calculated from category tier (8% store / 5% restaurants / 30% mobile accessories)
   if (liveProd && liveProd.supervisorPriceConfirmed) {
+    const pct = getCategoryCommissionPercent(liveProd.category);
     const origUnit =
       typeof liveProd.merchantOriginalPrice === 'number' && liveProd.merchantOriginalPrice > 0
         ? liveProd.merchantOriginalPrice
-        : Math.round((liveProd.basePrice / 1.05) * 100) / 100;
+        : liveProd.basePrice;
     const unitProfit =
       typeof liveProd.appProfitAmount === 'number' && liveProd.appProfitAmount > 0
         ? liveProd.appProfitAmount
-        : Math.round(origUnit * (MERCHANT_APP_PROFIT_PERCENT / 100) * 100) / 100;
+        : Math.round(origUnit * (pct / 100) * 100) / 100;
     return {
       isMerchantItem: true,
       merchantId,
@@ -908,21 +909,13 @@ export function AppProfitsReportView({ onBackToOwner }: AppProfitsReportViewProp
       })
       .map((p) => {
         const isConfirmed = p.supervisorPriceConfirmed === true;
+        const pct = getCategoryCommissionPercent(p.category);
         const origPrice =
           typeof p.merchantOriginalPrice === 'number' && p.merchantOriginalPrice > 0
             ? p.merchantOriginalPrice
-            : isConfirmed
-            ? Math.round((p.basePrice / 1.05) * 100) / 100
             : p.basePrice;
-        const calc = calculateMerchantAppProfit(
-          origPrice,
-          p.appProfitPercent ?? MERCHANT_APP_PROFIT_PERCENT
-        );
-        const unitProfit = isConfirmed
-          ? typeof p.appProfitAmount === 'number'
-            ? p.appProfitAmount
-            : calc.appProfitAmount
-          : 0;
+        const calc = calculateMerchantAppProfit(origPrice, pct);
+        const unitProfit = calc.appProfitAmount;
         const periodStats = salesByProduct.get(p.id) ?? {
           units: 0,
           profit: 0,
@@ -937,9 +930,9 @@ export function AppProfitsReportView({ onBackToOwner }: AppProfitsReportViewProp
           categoryName: getCategoryName(p.category),
           unitLabel: p.unitLabel || 'قطعة',
           merchantOriginalPrice: origPrice,
-          appProfitPercent: isConfirmed ? p.appProfitPercent ?? MERCHANT_APP_PROFIT_PERCENT : 0,
+          appProfitPercent: pct,
           unitAppProfit: unitProfit,
-          markedUpBasePrice: p.basePrice,
+          markedUpBasePrice: calc.markedUpBasePrice,
           supervisorPriceConfirmed: isConfirmed,
           unitsSoldInPeriod: periodStats.units,
           profitInPeriod: periodStats.profit,
@@ -1033,9 +1026,9 @@ export function AppProfitsReportView({ onBackToOwner }: AppProfitsReportViewProp
     const services = [
       {
         id: 'store_merchants',
-        name: 'منتجات التجار (5%)',
-        shortName: 'المتجر 5%',
-        rateLabel: '5%',
+        name: 'المتجر والمطاعم والصيدلية (8% / 5% / 30%)',
+        shortName: 'المتجر والمطاعم والصيدلية',
+        rateLabel: '8% / 5% / 30%',
         profit: selectedPeriodSummary.appProfitTotal,
         completedProfit: selectedPeriodSummary.deliveredProfit,
         count: selectedPeriodSummary.ordersCount,
@@ -1707,10 +1700,10 @@ export function AppProfitsReportView({ onBackToOwner }: AppProfitsReportViewProp
                   <th className="py-3 px-4">المنتج والتاجر</th>
                   <th className="py-3 px-3">حالة التأكيد</th>
                   <th className="py-3 px-3">سعر التاجر الأصلي</th>
-                  <th className="py-3 px-3">ربح التطبيق 5% / وحدة</th>
-                  <th className="py-3 px-3">السعر الداخلي (+5%)</th>
+                  <th className="py-3 px-3">ربح التطبيق / وحدة</th>
+                  <th className="py-3 px-3">السعر الظاهر للعميل</th>
                   <th className="py-3 px-3">المباع ({selectedPeriodSummary.label})</th>
-                  <th className="py-3 px-4 text-left">إجمالي أرباح 5% للفترة</th>
+                  <th className="py-3 px-4 text-left">إجمالي عمولة التطبيق للفترة</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
@@ -1726,11 +1719,11 @@ export function AppProfitsReportView({ onBackToOwner }: AppProfitsReportViewProp
                       {p.supervisorPriceConfirmed ? (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold">
                           <CheckCircle2 className="w-3 h-3" />
-                          <span>مؤكد (+5%)</span>
+                          <span>مؤكد (+{p.appProfitPercent}%)</span>
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold">
-                          بانتظار تأكيد المشرف
+                          عمولة تلقائية (+{p.appProfitPercent}%)
                         </span>
                       )}
                     </td>
@@ -1738,7 +1731,7 @@ export function AppProfitsReportView({ onBackToOwner }: AppProfitsReportViewProp
                       {formatEGP(p.merchantOriginalPrice)}
                     </td>
                     <td className="py-3 px-3 font-mono-nums font-bold text-[#C86D24]">
-                      {p.supervisorPriceConfirmed ? `+ ${formatEGP(p.unitAppProfit)}` : '—'}
+                      + {formatEGP(p.unitAppProfit)} ({p.appProfitPercent}%)
                     </td>
                     <td className="py-3 px-3 font-mono-nums font-bold text-[#13202C]">
                       {formatEGP(p.markedUpBasePrice)}

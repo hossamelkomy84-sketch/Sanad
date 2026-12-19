@@ -43,6 +43,7 @@ import {
 } from '../types';
 import { formatEGP } from '../utils/pricing';
 import { buildWhatsAppUrl } from '../utils/whatsappMessages';
+import { applyCourierCancellationPenalty } from '../utils/courierReliability';
 import { NationalIdPhotoPreview } from './NationalIdPhotoUploader';
 
 function formatDateTimeAr(ts: unknown): string {
@@ -419,40 +420,66 @@ export function DeliveryTrackingPanel({
                   </div>
                 </div>
 
-                {/* Live Workload & Performance Stats */}
-                <div className="grid grid-cols-4 gap-2 text-center bg-[#F8F9FA] border border-slate-200/80 rounded-xl p-2.5">
-                  <div>
-                    <div className="text-[10px] text-slate-500">طلبات جارية</div>
-                    <div className="font-mono-nums text-sm font-extrabold text-[#C86D24]">
-                      {m.activeOrders}
+                {/* Live Workload & Performance Stats (includes monthly cancellations for end-of-month review) */}
+                {(() => {
+                  const rawAvg = m.ratingCount > 0 ? m.ratingSum / m.ratingCount : 0;
+                  const eff = applyCourierCancellationPenalty(rawAvg, m.ratingCount, courier);
+                  return (
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center bg-[#F8F9FA] border border-slate-200/80 rounded-xl p-2.5">
+                      <div>
+                        <div className="text-[10px] text-slate-500">طلبات جارية</div>
+                        <div className="font-mono-nums text-sm font-extrabold text-[#C86D24]">
+                          {m.activeOrders}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-slate-500">مشاوير جارية</div>
+                        <div className="font-mono-nums text-sm font-extrabold text-sky-700">
+                          {m.activeErrands}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-slate-500">إجمالي مُسلّم</div>
+                        <div className="font-mono-nums text-sm font-extrabold text-emerald-700">
+                          {m.deliveredOrders + m.deliveredErrands}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-slate-500">التقييم الفعلي</div>
+                        <div className="font-mono-nums text-sm font-extrabold text-[#13202C] inline-flex items-center justify-center gap-0.5">
+                          {eff.count > 0 || eff.monthlyCancels > 0 ? (
+                            <>
+                              <Star className="w-3 h-3 text-amber-500 fill-amber-400" />
+                              <span>{eff.avg.toFixed(1)}</span>
+                            </>
+                          ) : (
+                            '—'
+                          )}
+                        </div>
+                        {eff.penalty > 0 && (
+                          <div className="text-[9px] font-bold text-rose-600">
+                            خصم −{eff.penalty.toFixed(2)}★
+                          </div>
+                        )}
+                      </div>
+                      <div className="col-span-2 sm:col-span-1">
+                        <div className="text-[10px] text-slate-500">إلغاءات الشهر</div>
+                        <div
+                          className={`font-mono-nums text-sm font-extrabold ${
+                            eff.monthlyCancels > 0 ? 'text-rose-700' : 'text-emerald-700'
+                          }`}
+                        >
+                          {eff.monthlyCancels}
+                        </div>
+                        {eff.totalCancels > eff.monthlyCancels && (
+                          <div className="text-[9px] text-slate-500">
+                            إجمالي: {eff.totalCancels}
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] text-slate-500">مشاوير جارية</div>
-                    <div className="font-mono-nums text-sm font-extrabold text-sky-700">
-                      {m.activeErrands}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] text-slate-500">إجمالي مُسلّم</div>
-                    <div className="font-mono-nums text-sm font-extrabold text-emerald-700">
-                      {m.deliveredOrders + m.deliveredErrands}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] text-slate-500">التقييم</div>
-                    <div className="font-mono-nums text-sm font-extrabold text-[#13202C] inline-flex items-center justify-center gap-0.5">
-                      {m.ratingCount > 0 ? (
-                        <>
-                          <Star className="w-3 h-3 text-amber-500 fill-amber-400" />
-                          <span>{(m.ratingSum / m.ratingCount).toFixed(1)}</span>
-                        </>
-                      ) : (
-                        '—'
-                      )}
-                    </div>
-                  </div>
-                </div>
+                  );
+                })()}
 
                 {/* Live GPS Tracking Bar + WhatsApp */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs">

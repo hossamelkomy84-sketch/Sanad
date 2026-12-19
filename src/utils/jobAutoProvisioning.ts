@@ -205,6 +205,18 @@ export function getServiceJobAutoLinkPreview(
         collectionName: 'carDrivers',
         labelAr: 'سند كار — كابتن مشاوير معتمد',
       };
+    case 'microbus_owner':
+      return {
+        targetPage: 'sanad_car',
+        collectionName: 'carDrivers',
+        labelAr: 'سند شواطئ — كابتن ميكروباص معتمد (حتى 14 راكب)',
+      };
+    case 'suzuki_owner':
+      return {
+        targetPage: 'sanad_car',
+        collectionName: 'carDrivers',
+        labelAr: 'سند شواطئ — كابتن سيارة سوزوكي معتمد (حتى 7 ركاب)',
+      };
     case 'water_tanker_owner':
       return {
         targetPage: 'sanad_water',
@@ -671,19 +683,41 @@ export async function autoProvisionApprovedServiceJob({
     };
   }
 
-  // 7. Car Owner -> carDrivers/{uid} + carMapPins/{uid}
-  if (roleId === 'car_owner') {
+  // 7. Car Owner / Microbus Owner (سند شواطئ) / Suzuki Owner (سند شواطئ) -> carDrivers/{uid} + carMapPins/{uid}
+  if (roleId === 'car_owner' || roleId === 'microbus_owner' || roleId === 'suzuki_owner') {
     const drvRef = doc(db, 'carDrivers', applicantUid);
     const pinRef = doc(db, 'carMapPins', applicantUid);
     const existing = await getDoc(drvRef);
-    const vehicleType = inferCarVehicleType(cleanNotes, app.customSpecialty || '');
+    const isMicrobus = roleId === 'microbus_owner';
+    const isSuzuki = roleId === 'suzuki_owner';
+    const vehicleType =
+      isMicrobus || isSuzuki
+        ? 'private'
+        : inferCarVehicleType(cleanNotes, app.customSpecialty || '');
+    const carModel = isMicrobus
+      ? (cleanNotes
+          ? `ميكروباص (سند شواطئ) — ${cleanNotes}`
+          : 'ميكروباص — سند شواطئ (14 راكب)'
+        ).slice(0, 100)
+      : isSuzuki
+        ? (cleanNotes
+            ? `سيارة سوزوكي (سند شواطئ) — ${cleanNotes}`
+            : 'سيارة سوزوكي — سند شواطئ (7 ركاب)'
+          ).slice(0, 100)
+        : (cleanNotes || 'سيارة معتمدة — سند كار').slice(0, 100);
+    const taggedNotes = isMicrobus
+      ? `[سند شواطئ · ميكروباص] ${cleanNotes}`.trim().slice(0, 380)
+      : isSuzuki
+        ? `[سند شواطئ · سوزوكي] ${cleanNotes}`.trim().slice(0, 380)
+        : cleanNotes;
 
     if (existing.exists()) {
       await updateDoc(drvRef, {
         driverName: cleanFullName,
         driverPhone: cleanPhone,
+        carBrandModel: carModel,
         areaLabel: cleanArea,
-        notes: cleanNotes,
+        notes: taggedNotes,
         status: 'approved',
         active: true,
         rejectionReason: '',
@@ -702,11 +736,12 @@ export async function autoProvisionApprovedServiceJob({
           targetPage: 'sanad_car',
           labelAr: preview.labelAr,
           warning:
-            'تم قبول الطلب، لكن صور البطاقة الشخصية مطلوبة بحجم مناسب لتفعيل حساب كابتن سند كار تلقائياً. يمكن للكابتن استكمال التسجيل من بوابة سند كار.',
+            isMicrobus || isSuzuki
+              ? 'تم قبول الطلب، لكن صور البطاقة الشخصية مطلوبة بحجم مناسب لتفعيل حساب كابتن سند شواطئ تلقائياً. يمكن للكابتن استكمال التسجيل من بوابة سند كار وشواطئ.'
+              : 'تم قبول الطلب، لكن صور البطاقة الشخصية مطلوبة بحجم مناسب لتفعيل حساب كابتن سند كار تلقائياً. يمكن للكابتن استكمال التسجيل من بوابة سند كار.',
         };
       }
 
-      const carModel = (cleanNotes || 'سيارة معتمدة — سند كار').slice(0, 100);
       await setDoc(drvRef, {
         ownerUid: applicantUid,
         email: fallbackContactEmail.slice(0, 160),
@@ -719,7 +754,7 @@ export async function autoProvisionApprovedServiceJob({
         plateNumber: 'يتم التحديث من البوابة',
         licenseNumber: 'معتمد عبر الإدارة',
         areaLabel: cleanArea,
-        notes: cleanNotes,
+        notes: taggedNotes,
         idCardFrontImageUrl: frontImg,
         idCardBackImageUrl: backImg,
         status: 'approved',

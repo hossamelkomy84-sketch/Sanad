@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { QuickEditProductButton } from '../context/QuickProductEditContext';
 import {
   ArrowRight,
   Check,
@@ -1541,8 +1542,13 @@ export const PharmacyMarketView: React.FC<PharmacyMarketViewProps> = ({
           <>
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
               {displayedProducts.map((product) => {
-                const effectivePrice = calculateWeightedUnitPrice(product.basePrice, paymentMethod);
-                const monthly = calculateMonthlyAmount(product.basePrice, paymentMethod);
+                const effectivePrice = calculateWeightedUnitPrice(
+                  product.basePrice,
+                  paymentMethod,
+                  1,
+                  product.category
+                );
+                const monthly = calculateMonthlyAmount(effectivePrice, paymentMethod);
                 const isWishlisted = wishlistIdSet.has(product.id);
                 const justAdded = justAddedId === product.id;
                 const subTag =
@@ -1582,6 +1588,11 @@ export const PharmacyMarketView: React.FC<PharmacyMarketViewProps> = ({
                           className={`w-4 h-4 ${isWishlisted ? 'fill-rose-500 text-rose-500' : ''}`}
                         />
                       </button>
+                      <QuickEditProductButton
+                        product={product}
+                        compact
+                        className="absolute top-2 right-2 z-20 w-8 h-8 rounded-full bg-[#13202C]/92 hover:bg-[#C86D24] text-amber-300 hover:text-white border border-amber-400/60 shadow-md flex items-center justify-center transition-all active:scale-90 cursor-pointer"
+                      />
                     </div>
 
                     {/* Product Info */}

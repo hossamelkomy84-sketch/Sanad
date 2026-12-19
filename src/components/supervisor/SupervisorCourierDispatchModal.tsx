@@ -1,4 +1,6 @@
 import {
+  AlertTriangle,
+  Award,
   BellRing,
   Bike,
   Check,
@@ -19,6 +21,11 @@ import {
 } from '../../types';
 import { formatEGP } from '../../utils/pricing';
 import { rankCouriersForOrder } from '../../utils/deliverySla';
+import { isTopRatedCourier } from '../../utils/excellenceBadge';
+import {
+  getCourierMonthlyCancelCount,
+  isPostAcceptCancelNote,
+} from '../../utils/courierReliability';
 import { buildPickupMerchantsList, getOrderPickupGroups } from '../../utils/orderPickupSources';
 import {
   buildCourierAssignmentWhatsAppMessage,
@@ -97,6 +104,13 @@ export function SupervisorCourierDispatchModal({
 
         {/* Modal Body */}
         <div className="p-5 space-y-4 overflow-y-auto flex-1">
+          {isPostAcceptCancelNote(order.courierReleaseNote) && (
+            <div className="rounded-xl bg-rose-50 border border-rose-300 px-3.5 py-2.5 text-xs font-bold text-rose-900 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <span>{order.courierReleaseNote}</span>
+            </div>
+          )}
+
           {/* Customer Address & Payment Summary */}
           <div className="bg-[#F8F9FA] border border-slate-200 rounded-xl p-3.5 space-y-2 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -179,6 +193,7 @@ export function SupervisorCourierDispatchModal({
                 {rankedModalCouriers.map(({ courier, activeOrderCount, zoneMatched }) => {
                   const isSelected = selectedCourierId === courier.id;
                   const cRating = courierRatingsMap[courier.id];
+                  const monthlyCancels = getCourierMonthlyCancelCount(courier);
                   return (
                     <button
                       key={courier.id}
@@ -204,7 +219,13 @@ export function SupervisorCourierDispatchModal({
                             <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100 text-[#9A4E12] text-[10px] font-mono-nums font-extrabold">
                               <Star className="w-3 h-3 text-amber-500 fill-amber-400" />
                               <span>{cRating.avg.toFixed(1)}</span>
-                              <span className="opacity-75">({cRating.count})</span>
+                              {cRating.count > 0 && <span className="opacity-75">({cRating.count})</span>}
+                            </span>
+                          )}
+                          {isTopRatedCourier(cRating) && (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-gradient-to-l from-amber-400 to-yellow-300 text-[#13202C] text-[10px] font-extrabold shadow-2xs">
+                              <Award className="w-3 h-3 text-[#9A4E12]" />
+                              <span>مميّز</span>
                             </span>
                           )}
                         </div>
@@ -225,6 +246,11 @@ export function SupervisorCourierDispatchModal({
                           {zoneMatched && (
                             <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 text-[10px] font-bold">
                               نفس النطاق ★
+                            </span>
+                          )}
+                          {monthlyCancels > 0 && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-rose-50 text-rose-800 border border-rose-200 text-[10px] font-bold">
+                              إلغاءات الشهر: {monthlyCancels}
                             </span>
                           )}
                         </div>

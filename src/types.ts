@@ -724,6 +724,13 @@ export interface Courier {
   lastLng?: number;
   lastLocationAt?: unknown;
   isOnline?: boolean;
+  /** Total trips cancelled by courier after acceptance */
+  cancelledTripsCount?: number;
+  /** YYYY-MM key for current monthly cancellation counter */
+  monthlyCancelMonth?: string;
+  /** Number of post-acceptance cancellations in monthlyCancelMonth */
+  monthlyCancelCount?: number;
+  lastCancelledAt?: unknown;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -1102,6 +1109,8 @@ export interface OrderItem {
   appProfitPercent?: number;
   appProfitUnitAmount?: number;
   appProfitLineTotal?: number;
+  /** True when the customer added this item during the 5-minute post-order add-only window */
+  addedAfterSubmit?: boolean;
 }
 
 export interface Order {
@@ -1158,6 +1167,8 @@ export interface Order {
   codCollected?: boolean;
   courierNotifiedAt?: unknown;
   courierSeen?: boolean;
+  /** Filled when an assigned courier cancels/releases the trip so supervisors are alerted to reassign */
+  courierReleaseNote?: string;
   pickupMerchants?: string[];
   courierRating?: number;
   courierRatingComment?: string;
@@ -1182,6 +1193,8 @@ export interface Order {
   transferReviewedBy?: string;
   transferReviewedAt?: unknown;
   transferReviewNote?: string;
+  /** Summary of items added by the customer during the 5-minute post-order window */
+  lastAddedSummary?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -1229,6 +1242,8 @@ export interface MerchantOrderItem {
   selectedSizeLabel?: string;
   selectedAddons?: string[];
   extrasBasePrice?: number;
+  /** True when the customer added this item during the 5-minute post-order add-only window */
+  addedAfterSubmit?: boolean;
 }
 
 export type RestaurantPrepStatus = 'awaiting_prep' | 'preparing' | 'ready_for_pickup';
@@ -1269,6 +1284,8 @@ export interface MerchantOrder {
   restaurantPrepReadyAtMs?: number;
   restaurantPrepStatus?: RestaurantPrepStatus;
   restaurantReadyNotified?: boolean;
+  /** Summary of items added by the customer during the 5-minute post-order window */
+  lastAddedSummary?: string;
   paidAt?: unknown;
   paidBy?: string;
   createdAt?: unknown;
@@ -5571,6 +5588,8 @@ export type ServiceJobRoleId =
   | 'moving_worker'
   | 'winch_owner'
   | 'car_owner'
+  | 'microbus_owner'
+  | 'suzuki_owner'
   | 'water_tanker_owner'
   | 'laundry_owner';
 
@@ -5604,6 +5623,8 @@ export const SERVICE_JOB_ROLES: readonly JobRoleMeta[] = [
   { id: 'moving_worker', labelAr: 'عامل نقل عفش', subtitleAr: 'فك وتركيب ونقل الأثاث والتغليف', track: 'service_field' },
   { id: 'winch_owner', labelAr: 'صاحب ونش رفع / إنقاذ', subtitleAr: 'ونش رفع أثاث أو ونش إنقاذ طريق', track: 'service_field' },
   { id: 'car_owner', labelAr: 'صاحب سيارة', subtitleAr: 'مشاوير سند كار والسفر بين المحافظات', track: 'service_field' },
+  { id: 'microbus_owner', labelAr: 'صاحب عربية ميكروباص', subtitleAr: 'سند شواطئ — توصيل العائلات والمجموعات للشواطئ والملاهي المائية (حتى 14 راكب)', track: 'service_field' },
+  { id: 'suzuki_owner', labelAr: 'صاحب سيارة سوزوكي', subtitleAr: 'سند شواطئ — توصيل العائلات للشواطئ والملاهي المائية (حتى 7 ركاب)', track: 'service_field' },
   { id: 'water_tanker_owner', labelAr: 'صاحب عربية مياه', subtitleAr: 'توصيل مياه المنازل 5 / 10 / 20 / 25 طن', track: 'service_field' },
   { id: 'laundry_owner', labelAr: 'صاحب مغسلة / دراي كلين وسجاد', subtitleAr: 'سند دراي كلين وغسيل السجاد — تسجيل مغسلتك واستقبال الطلبات', track: 'service_field' },
 ];

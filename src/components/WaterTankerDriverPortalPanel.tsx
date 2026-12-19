@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   BellRing,
   CheckCircle2,
   Droplets,
@@ -50,6 +51,13 @@ import {
 } from '../types';
 import { buildGoogleMapsLink } from '../data/waterTankerData';
 import { ProviderCollectionBadge } from './ProviderCollectionBadge';
+import { sendSanadNotification } from '../utils/sanadNotifications';
+import {
+  extractTimestampMs,
+  POST_ACCEPT_CANCEL_PREFIX,
+  WATER_ACCEPT_DELAY_MINUTES,
+  WATER_ACCEPT_DELAY_MS,
+} from '../utils/courierReliability';
 
 interface WaterTankerDriverPortalPanelProps {
   userUid: string | null;
@@ -282,6 +290,72 @@ export function WaterTankerDriverPortalPanel({
       return myDriverProfile.capacities.includes(req.capacityTons);
     });
   }, [dispatchedRequests, isApprovedActiveDriver, myDriverProfile, userUid]);
+
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [snoozedDelayMap, setSnoozedDelayMap] = useState<Record<string, number>>({});
+  const [confirmCancelReqId, setConfirmCancelReqId] = useState<string | null>(null);
+  const [cancelReasonDraft, setCancelReasonDraft] = useState('');
+  const notifiedWaterDelayRef = useRef<Set<string>>(new Set());
+
+  const hasAcceptedPendingMove = useMemo(
+    () => myAssignedRequests.some((r) => r.status === 'driver_accepted'),
+    [myAssignedRequests]
+  );
+
+  useEffect(() => {
+    if (!hasAcceptedPendingMove) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 20000);
+    return () => window.clearInterval(id);
+  }, [hasAcceptedPendingMove]);
+
+  const overdueAcceptedRequests = useMemo(() => {
+    return myAssignedRequests
+      .filter((r) => {
+        if (r.status !== 'driver_accepted') return false;
+        const snoozeUntil = snoozedDelayMap[r.id] ?? 0;
+        if (snoozeUntil > nowMs) return false;
+        const refMs = extractTimestampMs(r.updatedAt) ?? extractTimestampMs(r.createdAt);
+        return refMs !== null && nowMs - refMs >= WATER_ACCEPT_DELAY_MS;
+      })
+      .map((r) => {
+        const refMs = extractTimestampMs(r.updatedAt) ?? extractTimestampMs(r.createdAt) ?? nowMs;
+        return {
+          req: r,
+          elapsedMinutes: Math.max(WATER_ACCEPT_DELAY_MINUTES, Math.floor((nowMs - refMs) / 60000)),
+        };
+      });
+  }, [myAssignedRequests, nowMs, snoozedDelayMap]);
+
+  useEffect(() => {
+    for (const { req, elapsedMinutes } of overdueAcceptedRequests) {
+      if (notifiedWaterDelayRef.current.has(req.id)) continue;
+      notifiedWaterDelayRef.current.add(req.id);
+      triggerHaptic('medium');
+      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+        try {
+          new Notification(`تنبيه تأخير طلب مياه #${req.requestNumber}`, {
+            body: `مرّ ${elapsedMinutes} دقيقة منذ موافقتك على الطلب دون بدء التحرك للعميل. يمكنك تأكيد الاستمرار أو إلغاء الموافقة لتحويله لسائق آخر.`,
+            dir: 'rtl',
+            lang: 'ar',
+          });
+        } catch {
+          // Non-blocking notification fallback
+        }
+      }
+    }
+  }, [overdueAcceptedRequests]);
+
+  const handleContinueDelayedWaterOrder = (req: WaterTankerRequest) => {
+    setSnoozedDelayMap((prev) => ({
+      ...prev,
+      [req.id]: Date.now() + WATER_ACCEPT_DELAY_MS,
+    }));
+    notifiedWaterDelayRef.current.delete(req.id);
+    setFeedback({
+      type: 'success',
+      text: `تم تأكيد استمرارك في الطلب #${req.requestNumber} — يرجى سرعة الانتهاء من الملء وتفعيل التحرك للعميل.`,
+    });
+  };
 
   const driverStats = useMemo(() => {
     const completed = myAssignedRequests.filter((r) => r.status === 'completed');
@@ -564,6 +638,59 @@ export function WaterTankerDriverPortalPanel({
     }
   };
 
+  const handleCancelAcceptedWaterRequest = async (req: WaterTankerRequest, customReason?: string) => {
+    if (!userUid || req.status !== 'driver_accepted') return;
+    setBusyId(req.id);
+    setFeedback(null);
+    triggerHaptic('medium');
+    const cleanReason = (customReason ?? '').trim().slice(0, 140);
+    const driverLabel = myDriverProfile?.driverName || userDisplayName || 'سائق عربية المياه';
+    try {
+      const note = `${POST_ACCEPT_CANCEL_PREFIX}سائق عربية المياه ${driverLabel}${
+        cleanReason ? ` (السبب: ${cleanReason})` : ''
+      } — يرجى تحويل الطلب وإظهاره لباقي سائقي عربيات المياه فوراً`.slice(0, 400);
+
+      await updateDoc(doc(db, 'waterTankerRequests', req.id), {
+        status: 'pending_supervisor',
+        targetDriverUid: '',
+        assignedDriverUid: '',
+        assignedDriverName: '',
+        assignedDriverPhone: '',
+        assignedTruckPlate: '',
+        supervisorNote: note,
+        updatedAt: serverTimestamp(),
+      });
+
+      void sendSanadNotification({
+        recipientScope: 'all_supervisors',
+        senderUid: userUid,
+        category: 'system',
+        title: `تنبيه عاجل: سائق المياه ${driverLabel} ألغى الموافقة على الطلب #${req.requestNumber}`,
+        body: `ألغى السائق الطلب (${req.capacityTons} طن — ${req.areaName})${
+          cleanReason ? ` (${cleanReason})` : ''
+        } — افتح لوحة مشرف عربيات المياه لتحويله لباقي السائقين فوراً حتى لا يتأخر العميل.`,
+        targetPage: 'sanad_water',
+        targetTab: 'supervisor',
+        refId: req.id,
+      });
+
+      setConfirmCancelReqId(null);
+      setCancelReasonDraft('');
+      setFeedback({
+        type: 'success',
+        text: `تم إلغاء موافقتك على الطلب #${req.requestNumber} وإرسال إشعار فوري للمشرف لتحويله لباقي سائقي عربيات المياه.`,
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `waterTankerRequests/${req.id}`);
+      setFeedback({
+        type: 'error',
+        text: 'تعذر إلغاء الموافقة حالياً. يرجى المحاولة مرة أخرى.',
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleSupervisorDriverAction = async (
     drv: WaterTankerDriver,
     action: 'approve' | 'pause' | 'reject' | 'delete'
@@ -619,6 +746,76 @@ export function WaterTankerDriverPortalPanel({
 
   return (
     <div className="space-y-6">
+      {/* Urgent 30-Minute Water Tanker Delay Alert Banner */}
+      {overdueAcceptedRequests.length > 0 && (
+        <div
+          role="alert"
+          className="rounded-2xl border-2 border-rose-400 bg-gradient-to-l from-rose-50 via-amber-50 to-white p-4 sm:p-5 space-y-3 shadow-sm"
+        >
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0 animate-pulse">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div className="space-y-0.5">
+              <h3 className="text-sm sm:text-base font-extrabold text-rose-900">
+                تنبيه تأخير بعد الموافقة (+{WATER_ACCEPT_DELAY_MINUTES} دقيقة)
+              </h3>
+              <p className="text-xs text-rose-800 leading-relaxed">
+                مرّ أكثر من نصف ساعة على موافقتك على طلب المياه ولم تبدأ التحرك للعميل بعد. يرجى التأكيد فوراً هل ستستمر في توصيل الطلب أم تلغي الموافقة ليقوم المشرف بتحويله لباقي سائقي عربيات المياه حتى لا يتأخر الطلب.
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            {overdueAcceptedRequests.map(({ req, elapsedMinutes }) => (
+              <div
+                key={`water-delay-${req.id}`}
+                className="bg-white border border-rose-200 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="space-y-1 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono-nums font-extrabold text-[#13202C]">
+                      طلب مياه #{req.requestNumber}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 font-bold text-[11px]">
+                      متأخر {elapsedMinutes} دقيقة
+                    </span>
+                  </div>
+                  <div className="text-slate-600">
+                    {req.customerName} — عربية {req.capacityTons} طن ({req.areaName})
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={busyId === req.id}
+                    onClick={() => handleContinueDelayedWaterOrder(req)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer transition-colors disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>موافق — مستمر في التوصيل</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyId === req.id}
+                    onClick={() =>
+                      void handleCancelAcceptedWaterRequest(
+                        req,
+                        `تأخير أكثر من ${WATER_ACCEPT_DELAY_MINUTES} دقيقة بعد الموافقة`
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer transition-colors disabled:opacity-50"
+                  >
+                    <XCircle className="w-4 h-4" />
+                    <span>إلغاء الموافقة (تحويل للمشرف)</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Top Banner — Join as Water Tanker Owner */}
       <div className="rounded-2xl border border-sky-200 bg-gradient-to-l from-[#0C4A6E] via-[#0369A1] to-[#13202C] text-white p-5 sm:p-6">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -1159,19 +1356,75 @@ export function WaterTankerDriverPortalPanel({
                           </p>
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        disabled={busyId === req.id}
-                        onClick={() => handleAdvanceStatus(req, 'on_the_way')}
-                        className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0369A1] hover:bg-[#075985] text-white text-xs sm:text-sm font-extrabold cursor-pointer transition-colors disabled:opacity-60"
-                      >
-                        <LocateFixed className="w-4 h-4" />
-                        <span>
-                          {busyId === req.id
-                            ? 'جاري تفعيل اللوكيشن...'
-                            : 'تم ملء المياه من الغراب — تفعيل اللوكيشن والتحرك للعميل'}
-                        </span>
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <button
+                          type="button"
+                          disabled={busyId === req.id}
+                          onClick={() => handleAdvanceStatus(req, 'on_the_way')}
+                          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#0369A1] hover:bg-[#075985] text-white text-xs sm:text-sm font-extrabold cursor-pointer transition-colors disabled:opacity-60"
+                        >
+                          <LocateFixed className="w-4 h-4" />
+                          <span>
+                            {busyId === req.id
+                              ? 'جاري تفعيل اللوكيشن...'
+                              : 'تم ملء المياه من الغراب — تفعيل اللوكيشن والتحرك للعميل'}
+                          </span>
+                        </button>
+
+                        {confirmCancelReqId !== req.id && (
+                          <button
+                            type="button"
+                            disabled={busyId === req.id}
+                            onClick={() => {
+                              setConfirmCancelReqId(req.id);
+                              setCancelReasonDraft('');
+                            }}
+                            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 text-xs font-bold cursor-pointer transition-colors disabled:opacity-60"
+                          >
+                            <XCircle className="w-4 h-4" />
+                            <span>إلغاء الموافقة (ظروف طارئة)</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {confirmCancelReqId === req.id && (
+                        <div className="rounded-xl bg-rose-50 border border-rose-300 p-3 space-y-2">
+                          <div className="text-xs font-extrabold text-rose-900 flex items-center gap-1.5">
+                            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                            <span>
+                              تأكيد إلغاء الموافقة على الطلب #{req.requestNumber} وإرساله للمشرف لتحويله لباقي السائقين فوراً
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="text"
+                              value={cancelReasonDraft}
+                              onChange={(e) => setCancelReasonDraft(e.target.value)}
+                              placeholder="سبب الإلغاء / الظرف الطارئ (اختياري)"
+                              className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg border border-rose-200 bg-white text-xs text-[#13202C]"
+                            />
+                            <button
+                              type="button"
+                              disabled={busyId === req.id}
+                              onClick={() => void handleCancelAcceptedWaterRequest(req, cancelReasonDraft)}
+                              className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                            >
+                              {busyId === req.id ? 'جاري الإلغاء...' : 'تأكيد إلغاء الطلب'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyId === req.id}
+                              onClick={() => {
+                                setConfirmCancelReqId(null);
+                                setCancelReasonDraft('');
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-600 text-xs font-bold cursor-pointer"
+                            >
+                              تراجع
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
 

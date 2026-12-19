@@ -81,6 +81,13 @@ import {
   saveNotificationPreferences,
   triggerHaptic,
 } from '../utils/appExperience';
+import {
+  dispatchMatrouhGateWelcomePreview,
+  hasMatrouhGateGpsOptIn,
+  isMatrouhGateWelcomeEnabled,
+  setMatrouhGateGpsOptIn,
+  setMatrouhGateWelcomeEnabled,
+} from '../utils/matrouhGateWelcome';
 
 interface CustomerAuthViewProps {
   userUid: string | null;
@@ -166,6 +173,14 @@ export function CustomerAuthView({
   const [notifPrefs, setNotifPrefs] = useState<NotificationPreferences>(() =>
     getNotificationPreferences()
   );
+  const [matrouhGateEnabled, setMatrouhGateEnabled] = useState<boolean>(() =>
+    isMatrouhGateWelcomeEnabled()
+  );
+  const [matrouhGateGpsReady, setMatrouhGateGpsReady] = useState<boolean>(() =>
+    hasMatrouhGateGpsOptIn()
+  );
+  const [activatingGateGps, setActivatingGateGps] = useState(false);
+  const [gateGpsStatusMsg, setGateGpsStatusMsg] = useState<string | null>(null);
 
   function handleToggleNotifPref(key: NotificationPreferenceKey) {
     triggerHaptic('light');
@@ -174,6 +189,39 @@ export function CustomerAuthView({
       saveNotificationPreferences(next);
       return next;
     });
+  }
+
+  function handleToggleMatrouhGateWelcome() {
+    triggerHaptic('light');
+    const next = !matrouhGateEnabled;
+    setMatrouhGateEnabled(next);
+    setMatrouhGateWelcomeEnabled(next);
+  }
+
+  async function handleEnableMatrouhGateGps() {
+    setActivatingGateGps(true);
+    setGateGpsStatusMsg(null);
+    try {
+      await captureCurrentGpsLocation();
+      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
+        await Notification.requestPermission().catch(() => {});
+      }
+      setMatrouhGateWelcomeEnabled(true);
+      setMatrouhGateEnabled(true);
+      setMatrouhGateGpsOptIn(true);
+      setMatrouhGateGpsReady(true);
+      setGateGpsStatusMsg(
+        'تم تفعيل رصد بوابة الكيلو 20 (الجراولة) تلقائياً — ستظهر رسالة الترحيب فور دخولك مطروح ✓'
+      );
+    } catch (err) {
+      setGateGpsStatusMsg(
+        err instanceof Error
+          ? err.message
+          : 'تعذر تفعيل الموقع الجغرافي. يرجى السماح بصلاحية الموقع من المتصفح.'
+      );
+    } finally {
+      setActivatingGateGps(false);
+    }
   }
 
   async function handleCaptureAddressGps() {
@@ -1103,6 +1151,67 @@ export function CustomerAuthView({
               </div>
             );
           })}
+
+          {/* Kilo 20 Gate (Matrouh–Alexandria Road) Automatic Arrival Welcome Alert */}
+          <div className="pt-2.5 mt-2 border-t border-slate-100 space-y-2.5">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <div className="text-xs font-bold text-[#13202C]">
+                  تنبيه الترحيب بعد دخول بوابة الكيلو 20 (الجراولة)
+                </div>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  تظهر رسالة «أهلاً بكم في مطروح مدينة السحر والجمال.. اطمن تطبيق سند دايماً معاك» تلقائياً بعد دخولك بوابة الكيلو 20 (الجراولة) طريق مطروح الإسكندرية
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                dir="ltr"
+                aria-checked={matrouhGateEnabled}
+                onClick={handleToggleMatrouhGateWelcome}
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                  matrouhGateEnabled ? 'bg-[#C86D24]' : 'bg-slate-300'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                    matrouhGateEnabled ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={activatingGateGps}
+                onClick={handleEnableMatrouhGateGps}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#13202C] hover:bg-[#1E3142] text-white text-[11px] font-bold disabled:opacity-60 transition-colors cursor-pointer"
+              >
+                <MapPin className="w-3.5 h-3.5 text-amber-300" />
+                <span>
+                  {activatingGateGps
+                    ? 'جاري تفعيل الموقع...'
+                    : matrouhGateGpsReady
+                      ? 'رصد البوابة بالموقع مفعّل ✓'
+                      : 'تفعيل رصد الموقع التلقائي (GPS)'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => dispatchMatrouhGateWelcomePreview()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[#9A4E12] text-[11px] font-bold transition-colors cursor-pointer"
+              >
+                <span>معاينة رسالة الترحيب</span>
+              </button>
+            </div>
+
+            {gateGpsStatusMsg && (
+              <p className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">
+                {gateGpsStatusMsg}
+              </p>
+            )}
+          </div>
         </div>
       </div>
 

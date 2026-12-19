@@ -15,6 +15,7 @@ import {
 import { SimpleBarChart } from './SimpleBarChart';
 import {
   ArrowRight,
+  Award,
   Ban,
   BarChart3,
   Bike,
@@ -63,6 +64,12 @@ import {
   setCachedPublicData,
 } from '../utils/firestorePublicCache';
 import { useSeedCatalog } from '../hooks/useSeedCatalog';
+import { isTopRatedCourier } from '../utils/excellenceBadge';
+import {
+  applyCourierCancellationPenalty,
+  getCourierMonthlyCancelCount,
+  getCourierTotalCancelCount,
+} from '../utils/courierReliability';
 import { OwnerDailyPulseSection } from './OwnerDailyPulseSection';
 import {
   ALL_SUPERVISOR_SCOPES,
@@ -1115,14 +1122,18 @@ export function OwnerDashboard({
       }
     }
     const result: Record<string, { avg: number; count: number }> = {};
-    for (const [id, data] of Object.entries(acc)) {
-      result[id] = {
-        avg: Math.round((data.sum / data.count) * 10) / 10,
-        count: data.count,
-      };
+    const allIds = new Set<string>([...Object.keys(acc), ...couriers.map((c) => c.id)]);
+    for (const id of allIds) {
+      const data = acc[id];
+      const courierObj = couriers.find((c) => c.id === id);
+      const rawAvg = data && data.count > 0 ? data.sum / data.count : 0;
+      const eff = applyCourierCancellationPenalty(rawAvg, data?.count ?? 0, courierObj);
+      if (eff.count > 0 || eff.monthlyCancels > 0) {
+        result[id] = { avg: eff.avg, count: eff.count };
+      }
     }
     return result;
-  }, [orders]);
+  }, [orders, couriers]);
 
   const { seedProducts } = useSeedCatalog();
 
@@ -2888,7 +2899,7 @@ export function OwnerDashboard({
                     onClick={() => (onOpenAppProfits ? onOpenAppProfits() : openOwnerSection('service_profits', 'all'))}
                     className="text-right rounded-lg bg-white/10 hover:bg-white/15 border border-white/10 p-2.5 transition-colors cursor-pointer"
                   >
-                    <div className="text-[11px] text-slate-300">المتجر (5%)</div>
+                    <div className="text-[11px] text-slate-300">المتجر (8% · مطاعم وصيدلية 5% · محمول 30%)</div>
                     <div className="font-mono-nums text-sm font-extrabold text-emerald-300 mt-0.5 tabular-nums">
                       {formatEGP(unifiedAllServicesProfit.storeMerchant5Pct)}
                     </div>
@@ -3632,7 +3643,28 @@ export function OwnerDashboard({
                             <span className="inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-[#9A4E12] border border-amber-200 font-mono-nums font-extrabold">
                               <Star className="w-3 h-3 text-amber-500 fill-amber-400" />
                               <span>{cRating.avg.toFixed(1)}</span>
-                              <span className="font-sans opacity-80">({cRating.count} تقييم)</span>
+                              {cRating.count > 0 && (
+                                <span className="font-sans opacity-80">({cRating.count} تقييم)</span>
+                              )}
+                            </span>
+                          )}
+                          {(() => {
+                            const mCancels = getCourierMonthlyCancelCount(c);
+                            const tCancels = getCourierTotalCancelCount(c);
+                            if (mCancels === 0 && tCancels === 0) return null;
+                            return (
+                              <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-rose-50 text-rose-800 border border-rose-200 font-bold">
+                                <span>إلغاءات الشهر: {mCancels}</span>
+                                {tCancels > mCancels && (
+                                  <span className="opacity-75">(إجمالي {tCancels})</span>
+                                )}
+                              </span>
+                            );
+                          })()}
+                          {isTopRatedCourier(cRating) && (
+                            <span className="inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded bg-gradient-to-l from-amber-400 to-yellow-300 text-[#13202C] font-extrabold shadow-2xs">
+                              <Award className="w-3 h-3 text-[#9A4E12]" />
+                              <span>مندوب مميّز</span>
                             </span>
                           )}
                           {isPending && (
@@ -4600,7 +4632,7 @@ export function OwnerDashboard({
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 text-xs">
           <div className="rounded-xl bg-white/10 border border-white/10 p-3">
-            <div className="text-[11px] text-slate-300">المتجر (5%)</div>
+            <div className="text-[11px] text-slate-300">المتجر (8% · مطاعم وصيدلية 5% · محمول 30%)</div>
             <div className="font-mono-nums text-sm font-extrabold text-emerald-300 mt-0.5 tabular-nums">
               {formatEGP(unifiedAllServicesProfit.storeMerchant5Pct)}
             </div>

@@ -23,12 +23,14 @@ import {
   FileText,
   Image as ImageIcon,
   LocateFixed,
+  Lock,
   MapPin,
   MessageSquare,
   Navigation,
   Package,
   PackageCheck,
   Phone,
+  PlusCircle,
   RotateCcw,
   Search,
   ShieldCheck,
@@ -68,6 +70,11 @@ import { sendSanadNotification } from '../utils/sanadNotifications';
 import { TrackExtraServicesSection } from './TrackExtraServicesSection';
 import { LiveVehicleEta, LiveVehicleTrackerMap } from './LiveVehicleTrackerMap';
 import { OrderCourierChatPanel } from './OrderCourierChatPanel';
+import {
+  getOrderAmendRemainingSec,
+  ORDER_ADD_ITEMS_WINDOW_MS,
+  OrderAddItemsModal,
+} from './OrderAddItemsModal';
 
 interface OrderTrackingViewProps {
   userUid: string | null;
@@ -233,6 +240,7 @@ export function OrderTrackingView({
   const [reuploadBusy, setReuploadBusy] = useState(false);
   const [reuploadError, setReuploadError] = useState<string | null>(null);
   const [invoiceOrder, setInvoiceOrder] = useState<Order | null>(null);
+  const [amendOrderId, setAmendOrderId] = useState<string | null>(null);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [alertsGranted, setAlertsGranted] = useState<boolean>(
@@ -253,6 +261,11 @@ export function OrderTrackingView({
   const prevStageByOrderRef = useRef<Record<string, number>>({});
   const initializedStagesRef = useRef(false);
 
+  const amendOrder = useMemo(
+    () => (amendOrderId ? orders.find((o) => o.id === amendOrderId) ?? null : null),
+    [orders, amendOrderId]
+  );
+
   const hasActivePrepCountdown = useMemo(
     () =>
       orders.some(
@@ -266,11 +279,23 @@ export function OrderTrackingView({
     [orders]
   );
 
+  const hasActiveAmendCountdown = useMemo(
+    () =>
+      orders.some(
+        (o) =>
+          Boolean(userUid && o.customerId === userUid) &&
+          (o.status === 'pending' || o.status === 'confirmed' || o.status === 'preparing') &&
+          o.onlinePaymentStatus !== 'paid' &&
+          getOrderAmendRemainingSec(o, nowMs) > 0
+      ),
+    [orders, userUid, nowMs]
+  );
+
   useEffect(() => {
-    if (!hasActivePrepCountdown) return;
+    if (!hasActivePrepCountdown && !hasActiveAmendCountdown) return;
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [hasActivePrepCountdown]);
+  }, [hasActivePrepCountdown, hasActiveAmendCountdown]);
 
   // Dynamic live stage-transition alert banner whenever an active order advances through the 6 stages
   useEffect(() => {
@@ -901,6 +926,19 @@ export function OrderTrackingView({
               (order.status === 'out_for_delivery' || Boolean(order.assignedCourierId));
             const liveEta = etaByOrderId[order.id] ?? null;
             const isUpdating = updatingOrderId === order.id;
+            const isCustomerOrderOwner = Boolean(userUid && order.customerId === userUid);
+            const isAmendableStage =
+              (order.status === 'pending' ||
+                order.status === 'confirmed' ||
+                order.status === 'preparing') &&
+              order.onlinePaymentStatus !== 'paid';
+            const amendRemSec =
+              isCustomerOrderOwner && isAmendableStage
+                ? getOrderAmendRemainingSec(order, nowMs)
+                : 0;
+            const amendTotalSec = Math.round(ORDER_ADD_ITEMS_WINDOW_MS / 1000);
+            const amendProgressPct =
+              amendRemSec > 0 ? Math.min(100, Math.round((amendRemSec / amendTotalSec) * 100)) : 0;
 
             return (
               <article
@@ -1388,6 +1426,65 @@ export function OrderTrackingView({
                         </div>
                       )}
 
+                      {/* 5-Minute Post-Order Add-Only Window (Does NOT Delay Prep or Tracking) */}
+                      {isCustomerOrderOwner && isAmendableStage && amendRemSec > 0 && (
+                        <div className="rounded-2xl border-2 border-emerald-200 bg-gradient-to-l from-emerald-50/90 via-white to-amber-50/60 px-4 py-3.5 space-y-2.5 shadow-2xs">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                                <Clock className="w-4.5 h-4.5" />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-xs sm:text-sm font-extrabold text-emerald-950">
+                                    متاح زيادة أو إضافة أصناف للأوردر خلال 5 دقائق
+                                  </span>
+                                  <span
+                                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-[#13202C] text-amber-300 font-mono-nums text-xs font-extrabold"
+                                    dir="ltr"
+                                  >
+                                    {formatCountdownMmSs(amendRemSec)}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                                  طلبك وصل للمطعم/المحل وبيتم تجهيزه في ميعاده بدون أي تأخير — يمكنك{' '}
+                                  <strong className="text-emerald-900">زيادة الكميات أو إضافة أصناف جديدة فقط</strong>{' '}
+                                  (دون إلغاء الأصناف الأصلية) وتظهر الإضافة تلقائياً للمطعم فوراً.
+                                </p>
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => setAmendOrderId(order.id)}
+                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs transition-colors shrink-0 cursor-pointer"
+                            >
+                              <PlusCircle className="w-4 h-4" />
+                              <span>زيادة / إضافة أصناف للأوردر</span>
+                            </button>
+                          </div>
+
+                          <div className="h-1.5 w-full rounded-full bg-emerald-100 overflow-hidden">
+                            <div
+                              className={`h-full transition-all duration-1000 ${
+                                amendRemSec <= 60 ? 'bg-amber-500' : 'bg-emerald-500'
+                              }`}
+                              style={{ width: `${amendProgressPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {isCustomerOrderOwner && isAmendableStage && amendRemSec === 0 && (
+                        <div className="rounded-xl border border-slate-200/80 bg-slate-50 px-3.5 py-2 flex items-center gap-2 text-[11px] text-slate-600">
+                          <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          <span>
+                            انتهت مهلة الـ 5 دقائق لإضافة أصناف جديدة — الطلب مقفول على الأصناف
+                            الحالية ويتم تجهيزه وتوصيله في ميعاده.
+                          </span>
+                        </div>
+                      )}
+
                       {/* 6-Stage Dynamic Visual Stepper */}
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
                         {SIX_STEP_MILESTONES.map((step, idx) => {
@@ -1700,8 +1797,16 @@ export function OrderTrackingView({
                   {/* Items & Delivery Footer */}
                   <div className="pt-4 border-t border-slate-100 grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
                     <div className="lg:col-span-2 space-y-1.5">
-                      <div className="text-xs font-bold text-slate-500 mb-1">
-                        المنتجات داخل الطلب ({order.totalUnits} وحدة):
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                        <div className="text-xs font-bold text-slate-500">
+                          المنتجات داخل الطلب ({order.totalUnits} وحدة):
+                        </div>
+                        {order.lastAddedSummary && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200">
+                            <PlusCircle className="w-3 h-3 shrink-0" />
+                            <span>تعديل إضافي أُرسل للمطعم/المحل: {order.lastAddedSummary}</span>
+                          </span>
+                        )}
                       </div>
                       <div className="divide-y divide-slate-100 text-xs bg-[#F8F9FA] rounded-xl px-3.5 py-1.5 border border-slate-200/60">
                         {order.items.map((item, idx) => (
@@ -1709,13 +1814,18 @@ export function OrderTrackingView({
                             key={`${item.productId}-${idx}`}
                             className="py-2 flex items-center justify-between gap-3"
                           >
-                            <div className="text-slate-700 min-w-0">
+                            <div className="text-slate-700 min-w-0 flex flex-wrap items-center gap-1">
                               <span className="font-semibold text-[#13202C]">{item.name}</span>
                               {item.unitLabel && (
-                                <span className="text-slate-500 mr-1.5">({item.unitLabel})</span>
+                                <span className="text-slate-500">({item.unitLabel})</span>
                               )}
-                              <span className="text-slate-400 mx-1.5">×</span>
+                              <span className="text-slate-400 mx-0.5">×</span>
                               <span className="font-mono-nums">{item.quantity}</span>
+                              {item.addedAfterSubmit && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-extrabold">
+                                  + إضافة جديدة
+                                </span>
+                              )}
                             </div>
                             <span className="font-mono-nums font-bold text-[#13202C] shrink-0">
                               {formatEGP(item.lineFinalTotal)}
@@ -1796,6 +1906,13 @@ export function OrderTrackingView({
       )}
 
       <InvoiceModal order={invoiceOrder} onClose={() => setInvoiceOrder(null)} />
+      <OrderAddItemsModal
+        order={amendOrder}
+        products={products}
+        nowMs={nowMs}
+        onClose={() => setAmendOrderId(null)}
+        onSuccess={(msg) => setFeedbackMsg(msg)}
+      />
 
       {receiptPreviewOrder && receiptPreviewOrder.transferReceiptDataUrl && (
         <div

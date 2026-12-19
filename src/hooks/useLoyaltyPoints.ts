@@ -264,6 +264,7 @@ export function useLoyaltyPoints({
 
   return {
     loyaltySummary,
+    completedCarRides,
     personalReferralCode,
     myReferralClaim,
     referralsSent,

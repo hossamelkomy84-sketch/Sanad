@@ -14,6 +14,7 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowRight,
+  Award,
   Calendar,
   Car,
   CheckCircle2,
@@ -22,6 +23,7 @@ import {
   Copy,
   Crosshair,
   ExternalLink,
+  Gift,
   History,
   Loader2,
   MapPin,
@@ -42,6 +44,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { isTopRatedCarDriver } from '../utils/excellenceBadge';
+import { LOYALTY_CONFIG } from '../utils/loyaltyPoints';
 import {
   CAR_DRIVER_STATUS_META,
   CAR_INTERCITY_STATUS_META,
@@ -1749,10 +1753,18 @@ export function SanadCarView({
                             <span className="text-emerald-700 font-bold">
                               {distKm !== null ? `يبعد ~${distKm.toFixed(1)} كم` : car.areaLabel}
                             </span>
-                            <span className="inline-flex items-center gap-0.5 text-amber-700 font-bold">
-                              <Star className="w-3 h-3 fill-amber-400 text-amber-500" />
-                              {car.ratingCount > 0 ? Number(car.ratingAvg || 0).toFixed(1) : 'جديد'}
-                            </span>
+                            <div className="flex items-center gap-1.5">
+                              {isTopRatedCarDriver(car.ratingAvg, car.ratingCount, false) && (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-gradient-to-l from-amber-400 to-yellow-300 text-[#13202C] text-[10px] font-extrabold">
+                                  <Award className="w-3 h-3 text-[#9A4E12]" />
+                                  <span>كابتن مميّز</span>
+                                </span>
+                              )}
+                              <span className="inline-flex items-center gap-0.5 text-amber-700 font-bold">
+                                <Star className="w-3 h-3 fill-amber-400 text-amber-500" />
+                                {car.ratingCount > 0 ? Number(car.ratingAvg || 0).toFixed(1) : 'جديد'}
+                              </span>
+                            </div>
                           </div>
                         </button>
                       );
@@ -2322,9 +2334,15 @@ export function SanadCarView({
                   ride={unratedCompletedRide}
                   compact
                 />
-                <div className="flex items-center gap-2 text-sm font-extrabold text-[#13202C]">
-                  <Star className="w-4 h-4 fill-amber-400 text-amber-500" />
-                  <span>قيّم رحلتك الأخيرة مع كابتن {unratedCompletedRide.driverName}</span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-extrabold text-[#13202C]">
+                    <Star className="w-4 h-4 fill-amber-400 text-amber-500" />
+                    <span>قيّم رحلتك الأخيرة مع كابتن {unratedCompletedRide.driverName}</span>
+                  </div>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-extrabold">
+                    <Gift className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>+{LOYALTY_CONFIG.ratingBonusPoints} نقطة ولاء</span>
+                  </span>
                 </div>
                 <div className="flex items-center gap-1.5">
                   {[1, 2, 3, 4, 5].map((star) => (

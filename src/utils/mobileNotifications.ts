@@ -2792,11 +2792,28 @@ export async function showCraftsmanCustomerStatusNotification(
   return dispatchBrowserNotification(title, options, '#/sanad-craftsman');
 }
 
+/**
+ * Dispatches a warm welcome mobile/browser notification when a customer enters
+ * Marsa Matrouh through Kilo 20 Gate on the Matrouh–Alexandria Road.
+ */
+export async function notifyMatrouhGateWelcome(): Promise<boolean> {
+  if (typeof window === 'undefined' || !('Notification' in window)) return false;
+  if (Notification.permission !== 'granted') return false;
 
+  const title = 'أهلاً بكم في مطروح مدينة السحر والجمال.. اطمن تطبيق سند دايماً معاك';
+  const body =
+    'مرحباً بكم بعد دخول بوابة الكيلو 20 (الجراولة) طريق مطروح الإسكندرية! تطبيق سند دايماً معاك: طوارئ طرق وونش، مطاعم ومتجر، شواطئ وشقق، وكل خدماتك واحتياجاتك في مكان واحد.';
 
-
-
-
-
-
-
+  const options: ExtendedNotificationOptions = {
+    body,
+    icon: '/pwa-192x192-v2.png',
+    badge: '/pwa-192x192-v2.png',
+    dir: 'rtl',
+    lang: 'ar',
+    tag: 'sanad-matrouh-kilo20-gate-welcome',
+    renotify: true,
+    vibrate: [180, 90, 180],
+    data: { notificationType: 'matrouh_gate_welcome', url: '/#/' },
+  };
+  return dispatchBrowserNotification(title, options, '#/');
+}

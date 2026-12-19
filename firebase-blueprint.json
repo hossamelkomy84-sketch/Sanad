@@ -9200,6 +9200,8 @@
             "moving_worker",
             "winch_owner",
             "car_owner",
+            "microbus_owner",
+            "suzuki_owner",
             "water_tanker_owner",
             "laundry_owner",
             "customer_service",
@@ -10941,7 +10943,7 @@
       "schema": {
         "$ref": "#/entities/StorePaymentAccounts"
       },
-      "description": "Public store configuration docs: payment_accounts (Site Owner only), store_shipping (Store Operations supervisor, General Supervisor, and Site Owner), mobile_accessories_hidden (hidden seed product IDs managed by Mobile Accessories or Store Operations supervisors), and weather_rain_alert (global operational delay & celebration alert supporting 3 modes: rain 15-30m with falling rain, holiday 30-45m with Eid greeting and rising balloons, and peak_hours 30-45m, managed by Site Owner, CEO, General Supervisor, and Store Operations Supervisor)."
+      "description": "Public store configuration docs: payment_accounts (Site Owner only), social_links (TikTok, Facebook, Instagram official URLs managed by Site Owner only), christmas_campaign (Site Owner only), store_shipping (Store Operations supervisor, General Supervisor, and Site Owner), mobile_accessories_hidden (hidden seed product IDs managed by Mobile Accessories or Store Operations supervisors), and weather_rain_alert (global operational delay & celebration alert supporting 3 modes: rain 15-30m with falling rain, holiday 30-45m with Eid greeting and rising balloons, and peak_hours 30-45m, managed by Site Owner, CEO, General Supervisor, and Store Operations Supervisor)."
     },
     "/servicePayments/{paymentId}": {
       "schema": {

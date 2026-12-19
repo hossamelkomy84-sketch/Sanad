@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   Bell,
   BellOff,
@@ -43,6 +44,7 @@ import {
 } from '../utils/mobileNotifications';
 import { ServiceProgressMapStepper } from './ServiceProgressMapStepper';
 import { resolveWaterTankerJourney } from '../utils/serviceProgressMap';
+import { isPostAcceptCancelNote } from '../utils/courierReliability';
 import { useLanguage } from '../i18n/LanguageContext';
 import {
   DEFAULT_WATER_TANKER_PROXIMITY_METERS,
@@ -661,7 +663,13 @@ export function SanadWaterTankerView({
     const { finalPriceEgp, appCommissionPercent, appFeeEgp, driverNetEgp } =
       calculateWaterTankerCommission(parsedPrice);
     const targetUid = (supTargetDriverDrafts[req.id] ?? '').trim();
-    const note = (supNoteDrafts[req.id] ?? req.supervisorNote ?? '').trim().slice(0, 300);
+    const rawNote =
+      supNoteDrafts[req.id] !== undefined
+        ? supNoteDrafts[req.id]
+        : isPostAcceptCancelNote(req.supervisorNote)
+          ? ''
+          : req.supervisorNote ?? '';
+    const note = rawNote.trim().slice(0, 300);
 
     setBusyRequestId(req.id);
     setBannerMsg(null);
@@ -685,6 +693,52 @@ export function SanadWaterTankerView({
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `waterTankerRequests/${req.id}`);
       setBannerMsg({ type: 'error', text: 'تعذر إرسال الطلب لأصحاب العربيات حالياً.' });
+    } finally {
+      setBusyRequestId(null);
+    }
+  };
+
+  const handleRebroadcastToAllDrivers = async (req: WaterTankerRequest) => {
+    if (!isSupervisor) return;
+    const priceToUse =
+      req.finalPriceEgp > 0
+        ? req.finalPriceEgp
+        : getPriceForCapacity(pricingConfig, req.capacityTons);
+    if (!Number.isFinite(priceToUse) || priceToUse <= 0) {
+      setBannerMsg({
+        type: 'error',
+        text: `يرجى تحديد سعر الطلب #${req.requestNumber} أولاً قبل إعادة إظهاره للسائقين.`,
+      });
+      return;
+    }
+    const { finalPriceEgp, appCommissionPercent, appFeeEgp, driverNetEgp } =
+      calculateWaterTankerCommission(priceToUse);
+    setBusyRequestId(req.id);
+    setBannerMsg(null);
+    triggerHaptic('medium');
+    try {
+      await updateDoc(doc(db, 'waterTankerRequests', req.id), {
+        finalPriceEgp,
+        appCommissionPercent,
+        appFeeEgp,
+        driverNetEgp,
+        targetDriverUid: '',
+        assignedDriverUid: '',
+        assignedDriverName: '',
+        assignedDriverPhone: '',
+        assignedTruckPlate: '',
+        supervisorNote: '',
+        handledByName: (userDisplayName || 'المشرف').slice(0, 120),
+        status: 'dispatched_to_drivers',
+        updatedAt: serverTimestamp(),
+      });
+      setBannerMsg({
+        type: 'success',
+        text: `تم تحويل الطلب #${req.requestNumber} وإظهاره فوراً لجميع سائقي عربيات المياه (${req.capacityTons} طن) للموافقة عليه دون تأخير ✓`,
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `waterTankerRequests/${req.id}`);
+      setBannerMsg({ type: 'error', text: 'تعذر تحويل الطلب لباقي السائقين حالياً.' });
     } finally {
       setBusyRequestId(null);
     }
@@ -1963,6 +2017,72 @@ export function SanadWaterTankerView({
       {/* TAB 4: SUPERVISOR PRICING & DISPATCH CONSOLE */}
       {activeTab === 'supervisor' && isSupervisor && (
         <div className="space-y-6">
+          {/* Urgent Alert: Water Tanker Requests Cancelled by Driver After Acceptance */}
+          {(() => {
+            const cancelledByDriver = supervisorRequests.filter(
+              (r) => r.status === 'pending_supervisor' && isPostAcceptCancelNote(r.supervisorNote)
+            );
+            if (cancelledByDriver.length === 0) return null;
+            return (
+              <div
+                role="alert"
+                className="rounded-2xl border-2 border-rose-400 bg-gradient-to-l from-rose-50 via-amber-50 to-white p-5 space-y-3 shadow-sm"
+              >
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0 animate-pulse">
+                    <AlertTriangle className="w-5 h-5" />
+                  </div>
+                  <div className="space-y-0.5">
+                    <h2 className="text-sm sm:text-base font-extrabold text-rose-900">
+                      تنبيه عاجل: سائق عربية مياه ألغى الموافقة ({cancelledByDriver.length})
+                    </h2>
+                    <p className="text-xs text-rose-800 leading-relaxed">
+                      اضغط «تحويل وإظهار لجميع السائقين الآن» لإعادة بث الطلب لباقي سائقي عربيات المياه والموافقة عليه فوراً حتى لا يتأخر العميل.
+                    </p>
+                  </div>
+                </div>
+                <div className="space-y-2.5">
+                  {cancelledByDriver.map((req) => (
+                    <div
+                      key={`sup-cancel-${req.id}`}
+                      className="rounded-xl bg-white border border-rose-200 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="space-y-1 text-xs">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono-nums font-extrabold text-[#13202C]">
+                            طلب #{req.requestNumber}
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-sky-100 text-[#0369A1] font-bold text-[11px]">
+                            {req.capacityTons} طن · {req.areaName}
+                          </span>
+                          {req.finalPriceEgp > 0 && (
+                            <span className="font-mono-nums font-bold text-emerald-700">
+                              ({req.finalPriceEgp.toLocaleString('ar-EG')} ج.م)
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-rose-800 font-bold">{req.supervisorNote}</div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busyRequestId === req.id}
+                        onClick={() => void handleRebroadcastToAllDrivers(req)}
+                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer transition-colors shrink-0 disabled:opacity-50"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>
+                          {busyRequestId === req.id
+                            ? 'جاري التحويل...'
+                            : 'تحويل وإظهار لجميع السائقين الآن'}
+                        </span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
+
           {/* A. Live Dynamic Pricing Editor (5 / 10 / 20 / 25 Tons) */}
           <form
             onSubmit={handleSaveSupervisorPricing}
@@ -2184,6 +2304,12 @@ export function SanadWaterTankerView({
                         )}
                         {req.tankNotes && (
                           <div className="text-xs text-slate-500">ملاحظة العميل: {req.tankNotes}</div>
+                        )}
+                        {isPostAcceptCancelNote(req.supervisorNote) && (
+                          <div className="mt-1 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold">
+                            <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                            <span>{req.supervisorNote}</span>
+                          </div>
                         )}
                       </div>
 

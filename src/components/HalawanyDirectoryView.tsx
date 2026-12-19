@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ArrowLeft, CakeSlice, ChevronLeft, Clock, MapPin, Search, Star, Truck } from 'lucide-react';
+import { ArrowLeft, Award, CakeSlice, ChevronLeft, Clock, MapPin, Search, Star, Truck } from 'lucide-react';
 import {
   MerchantRatingSummary,
   PaymentMethod,
@@ -8,6 +8,7 @@ import {
   RestaurantProfile,
 } from '../types';
 import { getRestaurantOpenStatus } from '../utils/restaurantHelpers';
+import { isTopRatedMerchant } from '../utils/excellenceBadge';
 import { ProductCard } from './ProductCard';
 
 interface HalawanyDirectoryViewProps {
@@ -171,6 +172,12 @@ export function HalawanyDirectoryView({
                       >
                         {openStatus.label}
                       </span>
+                      {isTopRatedMerchant(liveRating) && (
+                        <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-gradient-to-l from-amber-400 to-yellow-300 text-[#13202C] text-[11px] font-extrabold shadow-xs border border-amber-200/80">
+                          <Award className="w-3 h-3 text-[#9A4E12]" />
+                          <span>مميّز</span>
+                        </span>
+                      )}
                     </div>
                     {ratingValue > 0 && (
                       <div className="absolute top-3 left-3 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/95 text-[#13202C] text-xs font-extrabold tabular-nums shadow-xs">

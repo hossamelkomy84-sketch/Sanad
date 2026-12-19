@@ -18,6 +18,7 @@ import {
 import { OfferCountdownTimer } from './OfferCountdownTimer';
 import { hasMealCustomizations } from '../utils/restaurantHelpers';
 import { buildProductSharePayload, shareAppContent } from '../utils/appExperience';
+import { QuickEditProductButton } from '../context/QuickProductEditContext';
 
 interface ProductCardProps {
   product: Product;
@@ -172,6 +173,9 @@ export const ProductCard = memo(function ProductCard({
             </div>
           )}
         </button>
+
+        {/* Admin Quick-Edit Floating Pencil Icon (Owner / General Supervisor / Store Supervisor) */}
+        <QuickEditProductButton product={product} />
 
         {/* Floating Quick Actions: Favorite & Web Share */}
         <div className="absolute top-1.5 left-1.5 sm:top-3 sm:left-3 z-10 flex flex-col gap-1 sm:gap-1.5">

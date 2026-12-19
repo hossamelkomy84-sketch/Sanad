@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
-import { CheckCircle2, Edit3, Send, Star, Truck } from 'lucide-react';
+import { CheckCircle2, Edit3, Gift, Send, Star, Truck } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { Order } from '../types';
+import { LOYALTY_CONFIG } from '../utils/loyaltyPoints';
 
 interface CourierRatingWidgetProps {
   order: Order;
@@ -162,8 +163,11 @@ export function CourierRatingWidget({ order, canRate = true }: CourierRatingWidg
         )}
 
         {justSaved && (
-          <div className="text-[11px] font-bold text-emerald-700">
-            شكراً لك! تم حفظ تقييمك للمندوب بنجاح لتحسين جودة التوصيل في سند ✓
+          <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">
+            <Gift className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+            <span>
+              شكراً لك! تم حفظ تقييمك وأُضيفت +{LOYALTY_CONFIG.ratingBonusPoints} نقطة ولاء لرصيدك تلقائياً ✓
+            </span>
           </div>
         )}
       </div>
@@ -191,7 +195,7 @@ export function CourierRatingWidget({ order, canRate = true }: CourierRatingWidg
           </div>
         </div>
 
-        {isEditing && (
+        {isEditing ? (
           <button
             type="button"
             onClick={() => setIsEditing(false)}
@@ -199,6 +203,11 @@ export function CourierRatingWidget({ order, canRate = true }: CourierRatingWidg
           >
             إلغاء التعديل
           </button>
+        ) : (
+          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-extrabold">
+            <Gift className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            <span>+{LOYALTY_CONFIG.ratingBonusPoints} نقطة ولاء هدية</span>
+          </span>
         )}
       </div>
 

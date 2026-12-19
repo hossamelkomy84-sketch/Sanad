@@ -143,8 +143,7 @@ import {
   calculateMonthlyAmount,
   formatEGP,
   formatEGPExact,
-  isDirectMenuPriceCategory,
-  MERCHANT_APP_PROFIT_PERCENT,
+  getCategoryCommissionPercent,
 } from '../utils/pricing';
 import { sendSanadNotification } from '../utils/sanadNotifications';
 import {
@@ -193,6 +192,10 @@ import { SupervisorPharmacyPrescriptionsManager } from './SupervisorPharmacyPres
 import { RainAlertToggleButton } from './RainWeatherOverlay';
 import { CalendarDays, Pill } from 'lucide-react';
 import { STAFF_SHIFT_LABELS } from '../types';
+import {
+  applyCourierCancellationPenalty,
+  isPostAcceptCancelNote,
+} from '../utils/courierReliability';
 
 interface SupervisorDashboardProps {
   userUid: string;
@@ -1229,7 +1232,7 @@ export function SupervisorDashboard({
           typeof p.merchantOriginalPrice === 'number' && p.merchantOriginalPrice > 0
             ? p.merchantOriginalPrice
             : p.basePrice;
-        const calc = calculateMerchantAppProfit(orig, MERCHANT_APP_PROFIT_PERCENT);
+        const calc = calculateMerchantAppProfit(orig, getCategoryCommissionPercent(p.category));
         entry.pendingBaseSum = Math.round((entry.pendingBaseSum + calc.originalPrice) * 100) / 100;
         entry.pendingEstimated5Pct =
           Math.round((entry.pendingEstimated5Pct + calc.appProfitAmount) * 100) / 100;
@@ -1439,11 +1442,11 @@ export function SupervisorDashboard({
               : typeof p.merchantOriginalPrice === 'number' && p.merchantOriginalPrice > 0
               ? p.merchantOriginalPrice
               : p.basePrice;
-          const calc = calculateMerchantAppProfit(origPrice, MERCHANT_APP_PROFIT_PERCENT);
-          const isDirectMenu = isDirectMenuPriceCategory(p.category);
+          const commissionPct = getCategoryCommissionPercent(p.category);
+          const calc = calculateMerchantAppProfit(origPrice, commissionPct);
 
           batch.update(doc(db, 'products', p.id), {
-            basePrice: isDirectMenu ? calc.originalPrice : calc.markedUpBasePrice,
+            basePrice: calc.originalPrice,
             merchantOriginalPrice: calc.originalPrice,
             appProfitPercent: calc.appProfitPercent,
             appProfitAmount: calc.appProfitAmount,
@@ -1455,9 +1458,7 @@ export function SupervisorDashboard({
           if (isSiteOwner) {
             batch.set(doc(db, 'productCosts', p.id), {
               productId: p.id,
-              costPrice: isDirectMenu
-                ? Math.round((calc.originalPrice - calc.appProfitAmount) * 100) / 100
-                : calc.originalPrice,
+              costPrice: calc.originalPrice,
               updatedAt: serverTimestamp(),
             });
           }
@@ -1465,7 +1466,7 @@ export function SupervisorDashboard({
         await batch.commit();
       }
       setPriceConfirmFeedback(
-        `تم تأكيد قائمة أسعار ومنتجات «${label}» (${eligible.length} منتج) وإضافة 5% تلقائياً لأرباح التطبيق بشكل مخفي عن الموقع ✓`
+        `تم تأكيد قائمة أسعار ومنتجات «${label}» (${eligible.length} منتج) وتفعيل عمولة التطبيق التلقائية (8% للمتجر · 5% للمطاعم والصيدلية · 30% لإكسسوارات المحمول) ✓`
       );
       window.setTimeout(() => setPriceConfirmFeedback(null), 6000);
     } catch (err) {
@@ -1488,12 +1489,12 @@ export function SupervisorDashboard({
           : typeof product.merchantOriginalPrice === 'number' && product.merchantOriginalPrice > 0
           ? product.merchantOriginalPrice
           : product.basePrice;
-      const calc = calculateMerchantAppProfit(origPrice, MERCHANT_APP_PROFIT_PERCENT);
-      const isDirectMenu = isDirectMenuPriceCategory(product.category);
+      const commissionPct = getCategoryCommissionPercent(product.category);
+      const calc = calculateMerchantAppProfit(origPrice, commissionPct);
 
       const batch = writeBatch(db);
       batch.update(doc(db, 'products', product.id), {
-        basePrice: isDirectMenu ? calc.originalPrice : calc.markedUpBasePrice,
+        basePrice: calc.originalPrice,
         merchantOriginalPrice: calc.originalPrice,
         appProfitPercent: calc.appProfitPercent,
         appProfitAmount: calc.appProfitAmount,
@@ -1505,9 +1506,7 @@ export function SupervisorDashboard({
       if (isSiteOwner) {
         batch.set(doc(db, 'productCosts', product.id), {
           productId: product.id,
-          costPrice: isDirectMenu
-            ? Math.round((calc.originalPrice - calc.appProfitAmount) * 100) / 100
-            : calc.originalPrice,
+          costPrice: calc.originalPrice,
           updatedAt: serverTimestamp(),
         });
       }
@@ -1519,7 +1518,7 @@ export function SupervisorDashboard({
         return next;
       });
       setPriceConfirmFeedback(
-        `تم تأكيد منتج «${product.name}» وإضافة 5% (${formatEGP(calc.appProfitAmount)}) تلقائياً لأرباح التطبيق ✓`
+        `تم تأكيد منتج «${product.name}» وتفعيل عمولة ${commissionPct}% (${formatEGP(calc.appProfitAmount)}) تلقائياً ✓`
       );
       window.setTimeout(() => setPriceConfirmFeedback(null), 5000);
     } catch (err) {
@@ -1764,6 +1763,7 @@ export function SupervisorDashboard({
         deliveryStage: nextDeliveryStage,
         courierNotifiedAt: serverTimestamp(),
         courierSeen: false,
+        courierReleaseNote: '',
         updatedAt: serverTimestamp(),
       });
       if (nextStatus !== order.status) {
@@ -1882,14 +1882,30 @@ export function SupervisorDashboard({
       }
     }
     const result: Record<string, { avg: number; count: number }> = {};
-    for (const [id, data] of Object.entries(acc)) {
-      result[id] = {
-        avg: Math.round((data.sum / data.count) * 10) / 10,
-        count: data.count,
-      };
+    const allIds = new Set<string>([...Object.keys(acc), ...couriers.map((c) => c.id)]);
+    for (const id of allIds) {
+      const data = acc[id];
+      const courierObj = couriers.find((c) => c.id === id);
+      const rawAvg = data && data.count > 0 ? data.sum / data.count : 0;
+      const eff = applyCourierCancellationPenalty(rawAvg, data?.count ?? 0, courierObj);
+      if (eff.count > 0 || eff.monthlyCancels > 0) {
+        result[id] = { avg: eff.avg, count: eff.count };
+      }
     }
     return result;
-  }, [orders]);
+  }, [orders, couriers]);
+
+  const courierCancelledOrders = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          !o.assignedCourierId &&
+          o.status !== 'delivered' &&
+          o.status !== 'cancelled' &&
+          isPostAcceptCancelNote(o.courierReleaseNote)
+      ),
+    [orders]
+  );
 
   // Live clock for SLA overdue radar, restaurant prep countdowns & 90-second courier acceptance countdown
   useEffect(() => {
@@ -2951,7 +2967,7 @@ export function SupervisorDashboard({
                       ) : (
                         <div className="inline-flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold">
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>تم تأكيد جميع الأسعار (+5% مفعّلة) ✓</span>
+                          <span>تم تأكيد جميع الأسعار (عمولة التطبيق مفعّلة) ✓</span>
                         </div>
                       )}
                     </div>
@@ -3231,7 +3247,7 @@ export function SupervisorDashboard({
                                 </span>
                                 {p.supervisorPriceConfirmed ? (
                                   <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800">
-                                    ✓ مؤكد (+5% ربح)
+                                    ✓ مؤكد (+{getCategoryCommissionPercent(p.category)}% عمولة)
                                   </span>
                                 ) : (
                                   <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800">
@@ -3259,8 +3275,14 @@ export function SupervisorDashboard({
                         />
                         {p.merchantId && p.supervisorPriceConfirmed && (
                           <div className="text-[10px] text-emerald-700 font-mono-nums mt-1 leading-tight">
-                            التاجر: {formatEGP(p.merchantOriginalPrice ?? p.basePrice)} · +5%:{' '}
-                            {formatEGP(p.appProfitAmount ?? 0)}
+                            التاجر: {formatEGP(p.merchantOriginalPrice ?? p.basePrice)} · +{getCategoryCommissionPercent(p.category)}%:{' '}
+                            {formatEGP(
+                              Math.round(
+                                (p.merchantOriginalPrice ?? p.basePrice) *
+                                  (getCategoryCommissionPercent(p.category) / 100) *
+                                  100
+                              ) / 100
+                            )}
                           </div>
                         )}
                       </td>
@@ -3338,12 +3360,14 @@ export function SupervisorDashboard({
                               type="button"
                               disabled={confirmingProductId === p.id}
                               onClick={() => handleConfirmSingleMerchantProduct(p)}
-                              title="تأكيد سعر التاجر وإضافة 5% تلقائياً لأرباح التطبيق (مخفي عن الموقع)"
+                              title={`تأكيد سعر التاجر وتفعيل عمولة التطبيق (+${getCategoryCommissionPercent(p.category)}%)`}
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-emerald-700 text-white rounded-md hover:bg-emerald-800 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
                             >
                               <CheckCircle2 className="w-3.5 h-3.5" />
                               <span>
-                                {confirmingProductId === p.id ? 'جاري...' : 'تأكيد (+5%)'}
+                                {confirmingProductId === p.id
+                                  ? 'جاري...'
+                                  : `تأكيد (+${getCategoryCommissionPercent(p.category)}%)`}
                               </span>
                             </button>
                           )}
@@ -3586,6 +3610,64 @@ export function SupervisorDashboard({
               </button>
             ))}
           </div>
+
+          {/* Urgent Escalation Alert: Courier Cancelled Trip After Acceptance — Reassign Immediately */}
+          {courierCancelledOrders.length > 0 && (
+            <div
+              role="alert"
+              className="bg-gradient-to-l from-rose-50 via-amber-50 to-white border-2 border-rose-500 rounded-2xl p-4 space-y-3 shadow-sm"
+            >
+              <div className="flex items-start gap-2.5 text-rose-950">
+                <AlertTriangle className="w-5 h-5 text-rose-600 animate-bounce shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-extrabold text-sm">
+                    تنبيه عاجل: الدليفري ألغى توصيل {courierCancelledOrders.length} طلب — يرجى إسناده لدليفري آخر فوراً!
+                  </div>
+                  <p className="text-xs text-rose-800 mt-0.5">
+                    تم تسجيل الإلغاء تلقائياً في سجل المندوب وخصم تقييمه تدريجياً. اختر مندوباً آخر الآن حتى لا يتأخر العميل.
+                  </p>
+                </div>
+              </div>
+              <div className="space-y-2">
+                {courierCancelledOrders.map((cOrd) => (
+                  <div
+                    key={`rel-${cOrd.id}`}
+                    className="bg-white border border-rose-200 rounded-xl px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 font-extrabold text-[#13202C]">
+                        <span className="font-mono-nums text-rose-700">#{cOrd.orderNumber}</span>
+                        <span>· {cOrd.customerName}</span>
+                        <span className="font-mono-nums text-slate-500">({formatEGP(cOrd.finalTotal)})</span>
+                      </div>
+                      <div className="text-[11px] font-bold text-rose-700">
+                        {cOrd.courierReleaseNote}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openDispatchModal(cOrd)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer transition-colors"
+                      >
+                        <Bike className="w-3.5 h-3.5" />
+                        <span>إسناد لدليفري آخر الآن</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={reassigningOrderId === cOrd.id}
+                        onClick={() => void handleReassignNextCourier(cOrd)}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#13202C] hover:bg-[#C86D24] text-white text-xs font-bold cursor-pointer transition-colors disabled:opacity-50"
+                      >
+                        <BellRing className="w-3.5 h-3.5" />
+                        <span>تحويل تلقائي لأقرب متاح</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Urgent Escalation Alert: Restaurant Has NOT Accepted or Set Prep Time */}
           {overdueRestaurantNoResponseOrders.length > 0 && (
@@ -3839,6 +3921,12 @@ export function SupervisorDashboard({
                               </span>
                             );
                           })()}
+                          {!order.assignedCourierId && isPostAcceptCancelNote(order.courierReleaseNote) && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-100 border border-rose-300 text-rose-900 text-[10px] font-extrabold">
+                              <AlertTriangle className="w-3 h-3 text-rose-600 shrink-0" />
+                              <span>الدليفري ألغى المشوار — أعد الإسناد</span>
+                            </span>
+                          )}
                         </div>
                       </div>
 

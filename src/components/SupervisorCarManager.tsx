@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import {
+  Award,
   Ban,
   Calendar,
   Car,
@@ -44,6 +45,7 @@ import {
   resolveCarRideCommission,
 } from '../utils/matrouhGeo';
 import { buildWhatsAppUrl } from '../utils/whatsappMessages';
+import { isTopRatedCarDriver } from '../utils/excellenceBadge';
 import { SanadCarTripStatusIndicator } from './SanadCarTripStatusIndicator';
 import { NationalIdPhotoPreview } from './NationalIdPhotoUploader';
 
@@ -64,7 +66,7 @@ export function SupervisorCarManager({
 }: SupervisorCarManagerProps) {
   const [section, setSection] = useState<'drivers' | 'rides' | 'intercity'>('drivers');
   const [driverFilter, setDriverFilter] = useState<'all' | 'pending' | 'approved' | 'online'>('all');
-  const [driverVehicleFilter, setDriverVehicleFilter] = useState<'all' | 'taxi' | 'private'>('all');
+  const [driverVehicleFilter, setDriverVehicleFilter] = useState<'all' | 'taxi' | 'private' | 'beaches_fleet'>('all');
   const [intercityFilter, setIntercityFilter] = useState<'all' | 'beaches' | 'pending_quote' | 'quoted' | 'confirmed'>('all');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [rejectingId, setRejectingId] = useState<string | null>(null);
@@ -189,19 +191,33 @@ export function SupervisorCarManager({
     });
   }, [intercityRequests, intercityFilter]);
 
+  function detectBeachFleetKind(d: CarDriver): 'microbus' | 'suzuki' | null {
+    const hay = `${d.carBrandModel || ''} ${d.notes || ''}`.toLowerCase();
+    if (/ميكروباص|microbus|هاي ?اس|hiace/.test(hay)) return 'microbus';
+    if (/سوزوكي|سيزوكي|سوزوكى|سيزوكى|suzuki/.test(hay)) return 'suzuki';
+    return null;
+  }
+
   const driverVehicleCounts = useMemo(() => {
     let taxi = 0;
     let privateCar = 0;
+    let beachesFleet = 0;
     for (const d of drivers) {
       if (resolveSanadCarVehicleType(d.vehicleType) === 'taxi') taxi += 1;
       else privateCar += 1;
+      if (detectBeachFleetKind(d) !== null) beachesFleet += 1;
     }
-    return { taxi, private: privateCar };
+    return { taxi, private: privateCar, beachesFleet };
   }, [drivers]);
 
   const filteredDrivers = useMemo(() => {
     return drivers.filter((d) => {
-      if (driverVehicleFilter !== 'all' && resolveSanadCarVehicleType(d.vehicleType) !== driverVehicleFilter) {
+      if (driverVehicleFilter === 'beaches_fleet') {
+        if (detectBeachFleetKind(d) === null) return false;
+      } else if (
+        driverVehicleFilter !== 'all' &&
+        resolveSanadCarVehicleType(d.vehicleType) !== driverVehicleFilter
+      ) {
         return false;
       }
       if (driverFilter === 'pending') return d.status === 'pending';
@@ -739,6 +755,7 @@ export function SupervisorCarManager({
                 { id: 'all', label: 'كل الأنواع' },
                 { id: 'taxi', label: `تاكسي (${driverVehicleCounts.taxi})` },
                 { id: 'private', label: `ملاكي (${driverVehicleCounts.private})` },
+                { id: 'beaches_fleet', label: `سند شواطئ (${driverVehicleCounts.beachesFleet})` },
               ] as const
             ).map((vf) => (
               <button
@@ -749,7 +766,9 @@ export function SupervisorCarManager({
                   driverVehicleFilter === vf.id
                     ? vf.id === 'taxi'
                       ? 'bg-amber-400 text-[#13202C] border-amber-500'
-                      : 'bg-[#13202C] text-white border-[#13202C]'
+                      : vf.id === 'beaches_fleet'
+                        ? 'bg-cyan-700 text-white border-cyan-700'
+                        : 'bg-[#13202C] text-white border-[#13202C]'
                     : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
                 }`}
               >
@@ -772,6 +791,7 @@ export function SupervisorCarManager({
               const statusMeta = CAR_DRIVER_STATUS_META[driver.status];
               const vType = resolveSanadCarVehicleType(driver.vehicleType);
               const vMeta = SANAD_CAR_VEHICLE_TYPE_META[vType];
+              const beachFleetKind = detectBeachFleetKind(driver);
               const nextToggleType: SanadCarVehicleType = vType === 'taxi' ? 'private' : 'taxi';
               const isBusy = busyId === driver.id;
               const driverComm =
@@ -787,11 +807,28 @@ export function SupervisorCarManager({
                         <h3 className="text-sm sm:text-base font-extrabold text-[#13202C]">
                           {driver.driverName}
                         </h3>
-                        <span
-                          className={`text-[11px] font-extrabold px-2 py-0.5 rounded-md border ${vMeta.badgeClass}`}
-                        >
-                          {vMeta.label}
-                        </span>
+                        {isTopRatedCarDriver(driver.ratingSum, driver.ratingCount, true) && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-extrabold px-2 py-0.5 rounded-md bg-gradient-to-l from-amber-400 to-yellow-300 text-[#13202C] shadow-2xs">
+                            <Award className="w-3 h-3 text-[#9A4E12]" />
+                            <span>كابتن مميّز ★</span>
+                          </span>
+                        )}
+                        {beachFleetKind ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-extrabold px-2 py-0.5 rounded-md border bg-cyan-50 text-cyan-900 border-cyan-200">
+                            <Waves className="w-3 h-3" />
+                            <span>
+                              {beachFleetKind === 'microbus'
+                                ? 'سند شواطئ · ميكروباص'
+                                : 'سند شواطئ · سوزوكي'}
+                            </span>
+                          </span>
+                        ) : (
+                          <span
+                            className={`text-[11px] font-extrabold px-2 py-0.5 rounded-md border ${vMeta.badgeClass}`}
+                          >
+                            {vMeta.label}
+                          </span>
+                        )}
                         <span
                           className={`text-[11px] font-bold px-2 py-0.5 rounded-md border ${statusMeta.bgClass} ${statusMeta.textClass}`}
                         >
@@ -1463,11 +1500,30 @@ export function SupervisorCarManager({
                             className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold focus:outline-none focus:border-[#C86D24]"
                           >
                             <option value="">— سيتم التعيين لاحقاً —</option>
-                            {approvedDriversList.map((d) => (
-                              <option key={d.id} value={d.id}>
-                                {d.driverName} — {d.carBrandModel} ({d.plateNumber})
-                              </option>
-                            ))}
+                            {[...approvedDriversList]
+                              .sort((a, b) => {
+                                if (req.serviceKind !== 'beaches') return 0;
+                                const aKind = detectBeachFleetKind(a);
+                                const bKind = detectBeachFleetKind(b);
+                                const aMatch = req.vehicleCategory && aKind === req.vehicleCategory ? 2 : aKind ? 1 : 0;
+                                const bMatch = req.vehicleCategory && bKind === req.vehicleCategory ? 2 : bKind ? 1 : 0;
+                                return bMatch - aMatch;
+                              })
+                              .map((d) => {
+                                const bKind = detectBeachFleetKind(d);
+                                const bTag =
+                                  bKind === 'microbus'
+                                    ? '[سند شواطئ · ميكروباص] '
+                                    : bKind === 'suzuki'
+                                      ? '[سند شواطئ · سوزوكي] '
+                                      : '';
+                                return (
+                                  <option key={d.id} value={d.id}>
+                                    {bTag}
+                                    {d.driverName} — {d.carBrandModel} ({d.plateNumber})
+                                  </option>
+                                );
+                              })}
                           </select>
                         </div>
 

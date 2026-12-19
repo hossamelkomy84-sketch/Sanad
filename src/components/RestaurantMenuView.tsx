@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  Award,
   Clock,
   Coffee,
   Heart,
@@ -27,7 +28,9 @@ import {
 import { matchesProductQuery } from '../utils/arabicSearch';
 import { calculateFinalUnitPrice, formatEGP } from '../utils/pricing';
 import { getRestaurantOpenStatus } from '../utils/restaurantHelpers';
+import { isTopRatedMerchant } from '../utils/excellenceBadge';
 import { shareAppContent } from '../utils/appExperience';
+import { QuickEditProductButton } from '../context/QuickProductEditContext';
 import { MerchantReviewsSection } from './MerchantReviewsSection';
 
 interface RestaurantMenuViewProps {
@@ -237,6 +240,12 @@ export function RestaurantMenuView({
                         </span>
                       )}
                     </button>
+                    {isTopRatedMerchant(displayRating) && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-gradient-to-l from-amber-100 to-yellow-50 border border-amber-300 text-[#9A4E12] text-[11px] font-extrabold">
+                        <Award className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        <span>مميّز ★</span>
+                      </span>
+                    )}
                   </>
                 )}
               </div>
@@ -521,7 +530,7 @@ export function RestaurantMenuView({
                         >
                           <div
                             onClick={() => onViewDetails(product)}
-                            className="sm:w-52 aspect-[16/10] sm:aspect-auto bg-[#1D2F3F] overflow-hidden shrink-0 cursor-pointer"
+                            className="relative sm:w-52 aspect-[16/10] sm:aspect-auto bg-[#1D2F3F] overflow-hidden shrink-0 cursor-pointer"
                           >
                             <img
                               src={product.imageUrl || DEFAULT_RESTAURANT_COVER}
@@ -529,6 +538,11 @@ export function RestaurantMenuView({
                               loading="lazy"
                               referrerPolicy="no-referrer"
                               className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                            />
+                            <QuickEditProductButton
+                              product={product}
+                              compact
+                              className="absolute top-2.5 right-2.5 z-20 w-8 h-8 rounded-full bg-[#13202C]/92 hover:bg-[#C86D24] text-amber-300 hover:text-white border border-amber-400/60 shadow-md flex items-center justify-center transition-all active:scale-90 cursor-pointer"
                             />
                           </div>
 
@@ -630,6 +644,11 @@ export function RestaurantMenuView({
                                   ? 'object-contain'
                                   : 'object-cover'
                               }`}
+                            />
+                            <QuickEditProductButton
+                              product={product}
+                              compact
+                              className="absolute top-2 right-2 z-20 w-8 h-8 rounded-lg bg-[#13202C]/92 hover:bg-[#C86D24] text-amber-300 hover:text-white border border-amber-400/60 shadow-md flex items-center justify-center transition-all active:scale-90 cursor-pointer"
                             />
                             <button
                               type="button"

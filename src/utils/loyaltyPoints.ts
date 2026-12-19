@@ -23,6 +23,8 @@ export const LOYALTY_CONFIG = {
   claimantBonusPoints: 150,
   /** Minimum points earned per completed Sanad Car ride */
   carRideMinPoints: 20,
+  /** Instant customer incentive bonus awarded for rating a delivered order or completed ride */
+  ratingBonusPoints: 25,
 } as const;
 
 export type LoyaltyTierId = 'bronze' | 'silver' | 'gold' | 'platinum';
@@ -46,6 +48,7 @@ export type LoyaltyLedgerType =
   | 'order_earned'
   | 'order_pending'
   | 'car_ride_earned'
+  | 'rating_bonus'
   | 'referral_sent'
   | 'referral_welcome'
   | 'order_redeemed';
@@ -70,6 +73,7 @@ export interface LoyaltySummary {
   totalSpentPoints: number;
   orderEarnedPoints: number;
   carRideEarnedPoints: number;
+  ratingBonusPoints: number;
   referralEarnedPoints: number;
   welcomeBonusPoints: number;
   referralsCount: number;
@@ -269,6 +273,7 @@ export function calculateLoyaltySummary(params: {
   let pendingPoints = 0;
   let totalSpentPoints = 0;
   let carRideEarnedPoints = 0;
+  let ratingBonusPoints = 0;
   let referralEarnedPoints = 0;
   let welcomeBonusPoints = 0;
 
@@ -323,6 +328,25 @@ export function calculateLoyaltySummary(params: {
         timestampMs: extractTimestampMs(order.createdAt),
       });
     }
+
+    if (
+      order.status === 'delivered' &&
+      typeof order.courierRating === 'number' &&
+      order.courierRating >= 1
+    ) {
+      const bonus = LOYALTY_CONFIG.ratingBonusPoints;
+      ratingBonusPoints += bonus;
+      ledger.push({
+        id: `ord-rate-${order.id}`,
+        type: 'rating_bonus',
+        titleAr: `مكافأة تقييم طلب ${order.orderNumber}`,
+        titleEn: `Rating Bonus · Order ${order.orderNumber}`,
+        subtitleAr: 'شكراً لتقييم الخدمة — أُضيفت نقاط المكافأة لرصيدك',
+        subtitleEn: 'Thank you for rating your order',
+        pointsDelta: bonus,
+        timestampMs: extractTimestampMs(order.courierRatedAt || order.deliveredAt || order.createdAt),
+      });
+    }
   }
 
   for (const ride of completedCarRides) {
@@ -343,6 +367,21 @@ export function calculateLoyaltySummary(params: {
       pointsDelta: pts,
       timestampMs: extractTimestampMs(ride.completedAt || ride.createdAt),
     });
+
+    if (typeof ride.customerRating === 'number' && ride.customerRating >= 1) {
+      const bonus = LOYALTY_CONFIG.ratingBonusPoints;
+      ratingBonusPoints += bonus;
+      ledger.push({
+        id: `ride-rate-${ride.id}`,
+        type: 'rating_bonus',
+        titleAr: `مكافأة تقييم رحلة سند كار #${ride.rideNumber || ''}`.trim(),
+        titleEn: `Rating Bonus · Sanad Car #${ride.rideNumber || ''}`.trim(),
+        subtitleAr: 'شكراً لتقييم الكابتن — أُضيفت نقاط المكافأة لرصيدك',
+        subtitleEn: 'Thank you for rating your captain',
+        pointsDelta: bonus,
+        timestampMs: extractTimestampMs(ride.updatedAt || ride.completedAt || ride.createdAt),
+      });
+    }
   }
 
   for (const claim of referralsSent) {
@@ -379,7 +418,11 @@ export function calculateLoyaltySummary(params: {
   }
 
   const lifetimeEarnedPoints =
-    orderEarnedPoints + carRideEarnedPoints + referralEarnedPoints + welcomeBonusPoints;
+    orderEarnedPoints +
+    carRideEarnedPoints +
+    ratingBonusPoints +
+    referralEarnedPoints +
+    welcomeBonusPoints;
   const availablePoints = Math.max(0, lifetimeEarnedPoints - totalSpentPoints);
   const availableValueEgp = pointsToEgp(availablePoints);
   const tier = resolveLoyaltyTier(lifetimeEarnedPoints);
@@ -394,6 +437,7 @@ export function calculateLoyaltySummary(params: {
     totalSpentPoints,
     orderEarnedPoints,
     carRideEarnedPoints,
+    ratingBonusPoints,
     referralEarnedPoints,
     welcomeBonusPoints,
     referralsCount: referralsSent.length,

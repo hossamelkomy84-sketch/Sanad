@@ -20,6 +20,9 @@ import { auth, consumeGoogleRedirectResult, db, handleFirestoreError, OperationT
 import { DEFAULT_PROMOTIONS, mergeActiveHeroSlides, SANAD_LOGO_URL } from './data/catalogData';
 import { useSeedCatalog } from './hooks/useSeedCatalog';
 import { useDarkMode } from './hooks/useDarkMode';
+import { SocialFollowFooter } from './components/SocialFollowFooter';
+import { PostOrderRatingModal } from './components/PostOrderRatingModal';
+import { QuickProductEditProvider } from './context/QuickProductEditContext';
 import { useSanadRolePermissions } from './hooks/useSanadRolePermissions';
 import { useUnifiedNotifications } from './hooks/useUnifiedNotifications';
 import { useHomeServicesRealtime } from './hooks/useHomeServicesRealtime';
@@ -530,6 +533,14 @@ const CartCheckoutDrawer = lazyWithRetry(() =>
 );
 const MealCustomizeModal = lazyWithRetry(() =>
   import('./components/MealCustomizeModal').then((m) => ({ default: m.MealCustomizeModal }))
+);
+const QuickProductEditModal = lazyWithRetry(() =>
+  import('./components/QuickProductEditModal').then((m) => ({ default: m.QuickProductEditModal }))
+);
+const MatrouhGateWelcomeAlert = lazyWithRetry(() =>
+  import('./components/MatrouhGateWelcomeAlert').then((m) => ({
+    default: m.MatrouhGateWelcomeAlert,
+  }))
 );
 const RestaurantsDirectoryView = lazyWithRetry(() =>
   import('./components/RestaurantsDirectoryView').then((m) => ({
@@ -1407,6 +1418,7 @@ function SanadStoreApp() {
 
   const {
     loyaltySummary,
+    completedCarRides,
     personalReferralCode,
     myReferralClaim,
     claimingReferral,
@@ -6735,10 +6747,30 @@ function SanadStoreApp() {
   }
 
   const [customizeMealProduct, setCustomizeMealProduct] = useState<Product | null>(null);
+  const [quickEditProduct, setQuickEditProduct] = useState<Product | null>(null);
+
+  const quickProductEditContextValue = useMemo(
+    () => ({
+      canEditProduct: (prod: Product) => {
+        if (isSiteOwner || isGeneralSupervisor || canStoreOps) return true;
+        if (canMobileAccessories && prod.category === 'mobile_accessories') return true;
+        return false;
+      },
+      openQuickEdit: (prod: Product) => {
+        setQuickEditProduct(prod);
+      },
+    }),
+    [isSiteOwner, isGeneralSupervisor, canStoreOps, canMobileAccessories]
+  );
 
   // Close topmost open modal/drawer on Android hardware back button while staying at current scroll position
   useEffect(() => {
     const onHardwareBack = (ev: Event) => {
+      if (quickEditProduct) {
+        ev.preventDefault();
+        setQuickEditProduct(null);
+        return;
+      }
       if (customizeMealProduct) {
         ev.preventDefault();
         setCustomizeMealProduct(null);
@@ -6766,7 +6798,7 @@ function SanadStoreApp() {
     };
     window.addEventListener('sanad:hardware-back', onHardwareBack);
     return () => window.removeEventListener('sanad:hardware-back', onHardwareBack);
-  }, [customizeMealProduct, detailProduct, paymentPopupOpen, cartOpen, categoriesOpen]);
+  }, [quickEditProduct, customizeMealProduct, detailProduct, paymentPopupOpen, cartOpen, categoriesOpen]);
 
   // Double-back-to-exit confirmation prompt when user presses Back on the Home page
   const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
@@ -7553,6 +7585,7 @@ function SanadStoreApp() {
   }
 
   return (
+    <QuickProductEditProvider value={quickProductEditContextValue}>
     <div dir={dir} className="min-h-screen w-full overflow-x-clip bg-[#F7F8FA] text-[#13202C] flex flex-col">
       {/* Animated Post-Entry Family Welcome Banner with Top Close Button */}
       {showWelcomeFamilyBanner && (
@@ -9801,11 +9834,12 @@ function SanadStoreApp() {
           </Suspense>
           </ErrorBoundary>
 
-          {/* Global Copyright Footer (visible at the bottom of the site and every service page) */}
-          <footer className="mt-10 border-t border-slate-200 bg-white/85 px-4 pt-5 pb-24 md:pb-6 text-center">
-            <p className="text-xs sm:text-sm font-bold text-[#13202C]">
-              جميع الحقوق محفوظة لشركة سند © 2027
-            </p>
+          {/* Global Follow-Us & Copyright Footer (visible at the bottom of the site and every service page) */}
+          <footer className="mt-10 border-t border-slate-200 bg-white/90 px-4 pt-5 pb-24 md:pb-6 text-center">
+            <SocialFollowFooter
+              isSiteOwner={isSiteOwner}
+              ownerName={userProfile?.fullName || firebaseUser?.displayName || 'المالك'}
+            />
           </footer>
         </main>
       </div>
@@ -9914,6 +9948,67 @@ function SanadStoreApp() {
             }}
           />
         </Suspense>
+      )}
+
+      {/* Admin Quick Product / Meal Edit Modal (Owner / General Supervisor / Store Supervisor) */}
+      {quickEditProduct && (
+        <Suspense fallback={null}>
+          <QuickProductEditModal
+            product={quickEditProduct}
+            onClose={() => setQuickEditProduct(null)}
+            onSaved={(productId, patch) => {
+              setDetailProduct((prev) =>
+                prev && prev.id === productId ? { ...prev, ...patch } : prev
+              );
+            }}
+          />
+        </Suspense>
+      )}
+
+      {/* Matrouh Kilo 20 Gate (Alexandria–Matrouh Road) Automatic Welcome Alert */}
+      <Suspense fallback={null}>
+        <MatrouhGateWelcomeAlert
+          suppressed={Boolean(showSplash || biometricLocked)}
+          onNavigate={(target) => {
+            if (target === 'roadside') {
+              setActivePage('sanad_roadside');
+            } else if (target === 'beaches') {
+              setSanadCarInitialTab('beaches');
+              setActivePage('sanad_car');
+            } else if (target === 'apartments') {
+              setActivePage('sanad_apartments');
+            } else {
+              setActivePage('store');
+            }
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+        />
+      </Suspense>
+
+      {/* Quick Post-Order & Post-Ride Rating Modal with Instant +25 Loyalty Points Reward */}
+      {firebaseUser && isVerifiedCustomer && (
+        <PostOrderRatingModal
+          userUid={firebaseUser.uid}
+          userDisplayName={userProfile?.fullName || firebaseUser.displayName || null}
+          isVerifiedUser={isVerifiedCustomer}
+          customerOrders={customerOrders}
+          completedCarRides={completedCarRides}
+          restaurants={restaurants}
+          suppressed={Boolean(
+            showSplash ||
+              biometricLocked ||
+              cartOpen ||
+              promosOpen ||
+              detailProduct ||
+              customizeMealProduct ||
+              quickEditProduct ||
+              activePage === 'auth'
+          )}
+          onOpenLoyalty={() => {
+            setActivePage('loyalty');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+        />
       )}
 
       {/* Commercial Offers & Discounts Notifications Center Drawer (lazy-loaded when opened) */}
@@ -13393,6 +13488,7 @@ function SanadStoreApp() {
       {/* PWA Offline Connectivity Indicator */}
       <OfflineIndicator />
     </div>
+    </QuickProductEditProvider>
   );
 }
 

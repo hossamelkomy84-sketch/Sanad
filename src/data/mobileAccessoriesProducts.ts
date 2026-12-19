@@ -102,7 +102,7 @@ interface RawMobileAccessoryItem {
   unitLabel?: string;
 }
 
-const MARKUP_MULTIPLIER = 1.4; // +40% margin on wholesale
+const MARKUP_MULTIPLIER = 1; // Wholesale basePrice — exact +30% mobile accessories commission applied live by pricing.ts
 
 const RAW_MOBILE_ACCESSORIES: RawMobileAccessoryItem[] = [
   // ==================== 1. ساعات ذكية ====================

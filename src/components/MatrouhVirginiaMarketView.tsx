@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { QuickEditProductButton } from '../context/QuickProductEditContext';
 import {
   ArrowRight,
   Check,
@@ -453,6 +454,11 @@ export const MatrouhVirginiaMarketView: React.FC<MatrouhVirginiaMarketViewProps>
                       >
                         <Heart className={`w-4 h-4 ${isWishlisted ? 'fill-current' : ''}`} />
                       </button>
+                      <QuickEditProductButton
+                        product={product}
+                        compact
+                        className="absolute top-2.5 left-2.5 z-20 w-8 h-8 rounded-full bg-[#13202C]/92 hover:bg-[#C86D24] text-amber-300 hover:text-white border border-amber-400/60 shadow-md flex items-center justify-center transition-all active:scale-90 cursor-pointer"
+                      />
                     </div>
                   </div>
 
@@ -777,6 +783,11 @@ export const MatrouhVirginiaMarketView: React.FC<MatrouhVirginiaMarketViewProps>
                         >
                           <Heart className={`w-4 h-4 ${isWishlisted ? 'fill-current' : ''}`} />
                         </button>
+                        <QuickEditProductButton
+                          product={product}
+                          compact
+                          className="absolute top-2 left-2 z-20 w-8 h-8 rounded-full bg-[#13202C]/92 hover:bg-[#C86D24] text-amber-300 hover:text-white border border-amber-400/60 shadow-md flex items-center justify-center transition-all active:scale-90 cursor-pointer"
+                        />
                       </div>
                     </div>
 
